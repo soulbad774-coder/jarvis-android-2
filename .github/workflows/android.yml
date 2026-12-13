@@ -13,7 +13,18 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - uses: android-actions/setup-android@v3
-      - run: chmod +x gradlew && ./gradlew :app:assembleGithubDebug
-      - run: gh release create "build-${{ github.run_number }}" app/build/outputs/apk/github/debug/*.apk --title "J.A.R.V.I.S. build ${{ github.run_number }}" --target "${{ github.sha }}"
+        with:
+          packages: platform-tools
+      - name: Build APK
+        run: |
+          if [ ! -f gradlew ]; then
+            unzip -q jarvis-master.zip
+            cd jarvis-android-main
+          fi
+          chmod +x gradlew
+          ./gradlew :app:assembleGithubDebug
+          cp app/build/outputs/apk/github/debug/*.apk "$GITHUB_WORKSPACE/"
+      - name: Release
+        run: gh release create "build-${{ github.run_number }}" ./*.apk --title "J.A.R.V.I.S. build ${{ github.run_number }}" --target "${{ github.sha }}"
         env:
           GH_TOKEN: ${{ github.token }}
