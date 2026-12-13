@@ -17,17 +17,18 @@ object PinUnlock {
 
     fun isRequest(text: String) = REQUEST.containsMatchIn(text.lowercase())
 
-    /** "seven eight nine zero" or "7890" to "7890"; null unless the whole answer is 4 to 8 digits. */
+    /** "seven eight nine zero" or "7890" to "7890"; null unless it is 4 to 8 digits. */
     fun parse(text: String): String? {
-        val pin = text.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString("") {
+        val pin = StringBuilder()
+        for (word in text.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }) {
             when {
-                it == "oh" -> "0"
-                it in DIGITS -> DIGITS.indexOf(it).toString()
-                it.all(Char::isDigit) -> it
+                word == "oh" -> pin.append('0')
+                word in DIGITS -> pin.append(DIGITS.indexOf(word))
+                word.all(Char::isDigit) -> pin.append(word)
                 else -> return null
             }
         }
-        return pin.takeIf { it.length in 4..8 }
+        return pin.toString().takeIf { it.length in 4..8 }
     }
 
     /** Wakes, swipes up and types [pin] once (no retries, to avoid a lockout). */
