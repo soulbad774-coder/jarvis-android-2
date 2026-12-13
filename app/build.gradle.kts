@@ -13,12 +13,18 @@ android {
 
     defaultConfig {
         applicationId = "app.jarvis.android"
-        minSdk = 29
+        minSdk = 24
         targetSdk = 36
         versionCode = 5
         versionName = "0.3.0"
         // Phones only (ONNX Runtime ships native code per CPU type).
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+    }
+
+    splits {
+        abi {
+            isEnable = false
+        }
     }
 
     // The release key never enters the repo: scripts/android_release.py passes its path and
