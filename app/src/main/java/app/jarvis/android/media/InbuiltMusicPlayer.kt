@@ -27,9 +27,8 @@ import org.json.JSONObject
 import java.net.URLEncoder
 
 /**
- * Inbuilt background online music streamer. Searches online audio streams directly and
- * plays inside JARVIS with a foreground service so it works even when the screen is locked,
- * without opening any external app or browser.
+ * Inbuilt background online music streamer. Plays inside JARVIS with a foreground
+ * service so it works even on the lock screen, without opening any app or browser.
  */
 object InbuiltMusicPlayer {
     data class Track(val title: String, val artist: String, val streamUrl: String)
@@ -41,25 +40,52 @@ object InbuiltMusicPlayer {
         private set
 
     private var player: MediaPlayer? = null
-    private var appContext: Context? = null
     private var focusRequest: AudioFocusRequest? = null
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
-            AudioManager.AUDIOFOCUS_LOSS -> pause()
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> pause()
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            -> pause()
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> player?.setVolume(0.2f, 0.2f)
             AudioManager.AUDIOFOCUS_GAIN -> player?.setVolume(1.0f, 1.0f)
         }
     }
 
     suspend fun searchAndPlay(context: Context, http: OkHttpClient, query: String): Result<Track> {
-        appContext = context.applicationContext
         val track = findOnlineTrack(http, query)
             ?: return Result.failure(IllegalStateException("No online stream found for \"$query\"."))
         return withContext(Dispatchers.Main) {
             playTrack(context.applicationContext, track)
         }
+    }
+
+    fun pause(): Boolean {
+        val mp = player ?: return false
+        if (mp.isPlaying) {
+            mp.pause()
+            isPlaying = false
+            return true
+        }
+        return false
+    }
+
+    fun resume(): Boolean {
+        val mp = player ?: return false
+        if (!mp.isPlaying) {
+            mp.start()
+            isPlaying = true
+            return true
+        }
+        return false
+    }
+
+    fun stop(): Boolean {
+        val hadTrack = currentTrack != null || player != null
+        releasePlayer()
+        currentTrack = null
+        isPlaying = false
+        return hadTrack
     }
 
     private suspend fun findOnlineTrack(http: OkHttpClient, query: String): Track? = withContext(Dispatchers.IO) {
@@ -76,8 +102,7 @@ object InbuiltMusicPlayer {
                     .build()
                 http.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
-                    val body = resp.body?.string().orEmpty()
-                    parseTrack(body)
+                    parseTrack(resp.body?.string().orEmpty())
                 }
             }.getOrNull()
             if (found != null) return@withContext found
@@ -98,7 +123,8 @@ object InbuiltMusicPlayer {
             val primaryArtists = item.optJSONObject("artists")
                 ?.optJSONArray("primary")
                 ?.let { arr ->
-                    (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotEmpty() } }
+                    (0 until arr.length())
+                        .mapNotNull { arr.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotEmpty() } }
                         .joinToString(", ")
                 }
                 .orEmpty()
@@ -154,39 +180,7 @@ object InbuiltMusicPlayer {
         }
         player = mp
         currentTrack = track
-        isPlaying = true
-        startForegroundService(context)
         track
-    }
-
-    fun pause(): Boolean {
-        val mp = player ?: return false
-        return runCatching {
-            if (mp.isPlaying) mp.pause()
-            isPlaying = false
-            appContext?.let { startForegroundService(it) }
-            true
-        }.getOrDefault(false)
-    }
-
-    fun resume(): Boolean {
-        val mp = player ?: return false
-        return runCatching {
-            appContext?.let { requestFocus(it) }
-            mp.start()
-            isPlaying = true
-            appContext?.let { startForegroundService(it) }
-            true
-        }.getOrDefault(false)
-    }
-
-    fun stop(): Boolean {
-        val had = player != null || currentTrack != null
-        releasePlayer()
-        currentTrack = null
-        isPlaying = false
-        appContext?.let { stopForegroundService(it) }
-        return had
     }
 
     private fun releasePlayer() {
@@ -198,7 +192,7 @@ object InbuiltMusicPlayer {
     }
 
     private fun requestFocus(context: Context) {
-        val audio = context.getSystemService(AudioManager::class.java) ?: return
+        val am = context.getSystemService(AudioManager::class.java) ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(
@@ -210,109 +204,66 @@ object InbuiltMusicPlayer {
                 .setOnAudioFocusChangeListener(focusListener)
                 .build()
             focusRequest = req
-            audio.requestAudioFocus(req)
+            am.requestAudioFocus(req)
         } else {
             @Suppress("DEPRECATION")
-            audio.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+            am.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
         }
     }
 
     private fun startForegroundService(context: Context) {
-        val intent = Intent(context, MusicPlaybackService::class.java)
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+        val intent = Intent(context, MusicService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent)
+        } else {
+            context.startService(intent)
         }
     }
 
     private fun stopForegroundService(context: Context) {
-        runCatching { context.stopService(Intent(context, MusicPlaybackService::class.java)) }
+        runCatching { context.stopService(Intent(context, MusicService::class.java)) }
     }
-}
 
-class MusicPlaybackService : Service() {
-    override fun onBind(intent: Intent?): IBinder? = null
+    class MusicService : Service() {
+        override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_PAUSE -> InbuiltMusicPlayer.pause()
-            ACTION_RESUME -> InbuiltMusicPlayer.resume()
-            ACTION_STOP -> {
-                InbuiltMusicPlayer.stop()
-                stopSelf()
-                return START_NOT_STICKY
+        override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+            val nm = getSystemService(NotificationManager::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = NotificationChannel(CHANNEL_ID, "JARVIS Music", NotificationManager.IMPORTANCE_LOW)
+                nm.createNotificationChannel(ch)
             }
-        }
-        val track = InbuiltMusicPlayer.currentTrack
-        if (track == null) {
-            stopSelf()
+            val track = currentTrack
+            val openIntent = PendingIntent.getActivity(
+                this,
+                0,
+                Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
+            val notif = NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(track?.title ?: "${Branding.ASSISTANT_NAME} Music")
+                .setContentText(track?.artist?.ifEmpty { "Playing online" } ?: "Playing online")
+                .setContentIntent(openIntent)
+                .setOngoing(true)
+                .build()
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
             return START_NOT_STICKY
         }
-        ensureChannel()
-        val openApp = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE,
-        )
-        val toggleIntent = Intent(this, MusicPlaybackService::class.java).setAction(
-            if (InbuiltMusicPlayer.isPlaying) ACTION_PAUSE else ACTION_RESUME,
-        )
-        val togglePi = PendingIntent.getService(
-            this,
-            1,
-            toggleIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val stopPi = PendingIntent.getService(
-            this,
-            2,
-            Intent(this, MusicPlaybackService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(track.title)
-            .setContentText(track.artist.ifEmpty { "${Branding.ASSISTANT_NAME} Music" })
-            .setContentIntent(openApp)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setOngoing(InbuiltMusicPlayer.isPlaying)
-            .addAction(
-                0,
-                if (InbuiltMusicPlayer.isPlaying) "Pause" else "Play",
-                togglePi,
-            )
-            .addAction(0, "Stop", stopPi)
-            .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        override fun onDestroy() {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            super.onDestroy()
         }
-        return START_STICKY
-    }
 
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val mgr = getSystemService(NotificationManager::class.java)
-        if (mgr.getNotificationChannel(CHANNEL_ID) != null) return
-        mgr.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "${Branding.ASSISTANT_NAME} Music", NotificationManager.IMPORTANCE_LOW).apply {
-                setShowBadge(false)
-                lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
-            },
-        )
-    }
-
-    companion object {
-        private const val CHANNEL_ID = "jarvis_music_playback"
-        private const val NOTIFICATION_ID = 4102
-        const val ACTION_PAUSE = "app.jarvis.android.MUSIC_PAUSE"
-        const val ACTION_RESUME = "app.jarvis.android.MUSIC_RESUME"
-        const val ACTION_STOP = "app.jarvis.android.MUSIC_STOP"
+        companion object {
+            private const val CHANNEL_ID = "jarvis_music"
+            private const val NOTIF_ID = 4201
+        }
     }
 }
