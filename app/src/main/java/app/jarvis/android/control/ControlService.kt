@@ -17,8 +17,8 @@ import kotlin.coroutines.resume
 
 /**
  * JARVIS's phone control (Android Accessibility). It only acts when a tool asks, never on
- * its own; risky taps wait for the user's Allow on [ControlOverlay]. Nothing it reads is
- * stored or logged.
+ * its own; risky taps wait for the user's Allow on [ControlOverlay] or voice confirmation
+ * for outgoing actions. Nothing it reads is stored or logged.
  */
 class ControlService : AccessibilityService() {
     // Lazy: Android can destroy the service before it ever connects.
@@ -71,15 +71,11 @@ class ControlService : AccessibilityService() {
 
     /**
      * The root of the app the user is looking at: the top application window that isn't
-     * JARVIS's own. Android's "active window" can briefly be empty or another window (a
-     * keyboard, an overlay, a system bar) while YouTube changes between an ad and the video,
-     * and reading that instead made "skip ad" and the numbers see no YouTube at all.
+     * JARVIS's own.
      */
     fun appRoot(): AccessibilityNodeInfo? {
         val active = rootInActiveWindow
         val activePkg = active?.packageName?.toString()
-        // JARVIS's own app windows only while its practice screen is open; its overlays (the Allow
-        // card, the orb) are never application windows, so they are never read or numbered.
         val own = { pkg: String? -> pkg == packageName && !Practice.active }
         if (active != null && !own(activePkg) && activeIsApp()) return active
         val top = runCatching {
@@ -160,7 +156,6 @@ class ControlService : AccessibilityService() {
         var target: AccessibilityNodeInfo? = node
         while (target != null && !target.isClickable) target = target.parent
         val acting = target ?: node
-        // The label of the control and of what was pointed at: a mislabelled Send still counts.
         val label = gateLabel(node, acting)
         return ActionGate.tap(
             packageName = node.packageName?.toString().orEmpty(),
@@ -188,11 +183,14 @@ class ControlService : AccessibilityService() {
         return ActionGate.key(node.packageName?.toString().orEmpty(), label, acting.viewIdResourceName ?: node.viewIdResourceName.orEmpty())
     }
 
-    /**
-     * What a tap on [acting] means, for [ActionGate]: the control's own text or description, and
-     * its inner text when it is button-sized. A large content card (a video, a post) is judged by
-     * its own label only, so a title like "Send me your songs" doesn't make it a Send button.
-     */
+    /** Voice-confirmed approval for outgoing actions (Send, Call, Reply) without a finger tap. */
+    fun voiceApprove(node: AccessibilityNodeInfo): ActionGate.Approval =
+        ActionGate.grant(approvalKey(node), android.os.SystemClock.elapsedRealtime())
+
+    /** Voice-confirmed approval by pre-computed gate key (used by sight tap). */
+    fun voiceApproveKey(key: String): ActionGate.Approval =
+        ActionGate.grant(key, android.os.SystemClock.elapsedRealtime())
+
     private fun gateLabel(node: AccessibilityNodeInfo, acting: AccessibilityNodeInfo): String {
         val screen = resources.displayMetrics.widthPixels.toLong() * resources.displayMetrics.heightPixels
         fun label(n: AccessibilityNodeInfo): String {
@@ -206,7 +204,7 @@ class ControlService : AccessibilityService() {
 
     fun locked(): Boolean = getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
 
-    /** Taps [node] if [ActionGate] allows it (risky ones need the finger's [approval]). */
+    /** Taps [node] if [ActionGate] allows it (risky ones need [approval]). */
     fun click(node: AccessibilityNodeInfo, approval: ActionGate.Approval? = null): Boolean {
         val decision = decide(node, approval)
         if (decision.verdict != ActionGate.Verdict.Allow) {
@@ -264,10 +262,6 @@ class ControlService : AccessibilityService() {
         return swipe(x, from, x, to)
     }
 
-    /**
-     * The screen as a software bitmap, or null when Android refuses: before Android 11, or a
-     * protected window (banking, payments and password screens come back as an error).
-     */
     suspend fun screenshot(): Bitmap? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         return suspendCancellableCoroutine { done ->
@@ -291,11 +285,6 @@ class ControlService : AccessibilityService() {
         }
     }
 
-    /**
-     * Taps a screen point (click-by-sight, the grid). [ActionGate] judges whatever Android
-     * reports under the point; a point with no control there counts as unlabelled and safe
-     * only outside protected apps. [label] adds what the caller believes is there.
-     */
     fun tapAt(x: Float, y: Float, label: String = "", approval: ActionGate.Approval? = null): Boolean {
         if (overlay.confirming) return false
         val node = nodeAt(x, y)
@@ -313,7 +302,6 @@ class ControlService : AccessibilityService() {
         return tap(x, y)
     }
 
-    /** Back / Home / Recents through [ActionGate.navigate]. */
     fun globalAction(action: Int): ActionGate.Decision {
         val decision = ActionGate.navigate(foregroundPackage(), packageName, locked())
         if (decision.verdict == ActionGate.Verdict.Allow && !performGlobalAction(action)) {
@@ -322,7 +310,6 @@ class ControlService : AccessibilityService() {
         return decision
     }
 
-    /** The deepest visible node under a screen point, if the app exposes one there. */
     fun nodeAt(x: Float, y: Float): AccessibilityNodeInfo? {
         val point = Rect()
         fun visit(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -332,11 +319,9 @@ class ControlService : AccessibilityService() {
             for (i in node.childCount - 1 downTo 0) node.getChild(i)?.let(::visit)?.let { return it }
             return node
         }
-        // Top window first, so JARVIS's own overlay (Allow / Stop) is found when it is there.
         return windows.sortedByDescending { it.layer }.firstNotNullOfOrNull { it.root?.let(::visit) }
     }
 
-    /** Waits until [packageName] is in front (after opening an app). */
     suspend fun waitFor(packageName: String, timeoutMs: Long): Boolean {
         val end = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < end) {
@@ -380,9 +365,8 @@ class ControlService : AccessibilityService() {
         else -> "text"
     }
 
-
     companion object {
-        private const val CARD_SHARE = 0.12 // a control bigger than this part of the screen is content
+        private const val CARD_SHARE = 0.12
         @Volatile var instance: ControlService? = null
             private set
     }
