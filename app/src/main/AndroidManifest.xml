@@ -10,36 +10,29 @@
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <!-- A2 phone basics: contacts for calls and messages, Clock app alarms, reminders. -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
-    <!-- Only for calls confirmed by voice on a locked phone (the dialer can't open there). -->
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
-    <!-- "What's on today?": reads the phone's calendar; adding or changing goes through the calendar app. -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- Background listening and inbuilt lock-screen music playback. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
-    <!-- Apps JARVIS hands work to (Android 11+ hides other apps unless listed). -->
     <queries>
         <package android:name="com.google.android.apps.youtube.music" />
         <package android:name="com.spotify.music" />
         <intent>
             <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
         </intent>
-        <!-- open_app: find installed apps by name. -->
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
-        <!-- Local commands: the phone's speech recogniser and text-to-speech voice. -->
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
@@ -48,7 +41,6 @@
         </intent>
     </queries>
 
-    <!-- Ads don't use a Topics interest profile or attribution reporting. -->
     <uses-permission android:name="android.permission.ACCESS_ADSERVICES_TOPICS" tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_ADSERVICES_ATTRIBUTION" tools:node="remove" />
 
@@ -61,19 +53,15 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.Jarvis">
-        <!-- AdMob, both builds (test app id unless ADMOB_APP_ID is set in gradle.properties). -->
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
             android:value="${admobAppId}" />
-        <!-- Ads start only when an ad may show, not at app start. -->
         <meta-data
             android:name="com.google.android.gms.ads.flag.OPTIMIZE_INITIALIZATION"
             android:value="true" />
         <meta-data
             android:name="com.google.android.gms.ads.flag.OPTIMIZE_AD_LOADING"
             android:value="true" />
-        <!-- Usage statistics stay off until the user says yes in JARVIS (data/UsageStats); no
-             advertising ID, Android ID or automatic screen names; ads never use them. -->
         <meta-data android:name="firebase_analytics_collection_enabled" android:value="false" />
         <meta-data android:name="google_analytics_adid_collection_enabled" android:value="false" />
         <meta-data android:name="google_analytics_ssaid_collection_enabled" android:value="false" />
@@ -91,13 +79,11 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Lets the user pick JARVIS as the phone's digital assistant app. -->
             <intent-filter>
                 <action android:name="android.intent.action.ASSIST" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
-        <!-- Lock-screen card: opened by the bubble on a locked phone; shows nothing personal. -->
         <activity
             android:name=".UnlockActivity"
             android:exported="false"
@@ -117,7 +103,6 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/control_service" />
         </service>
-        <!-- "What did I miss?": recent notifications kept in memory only, after the user allows it. -->
         <service
             android:name=".notify.NotificationWatch"
             android:exported="false"
@@ -132,7 +117,7 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
         <service
-            android:name=".media.MusicPlaybackService"
+            android:name=".media.InbuiltMusicPlayer$MusicService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
         <receiver
