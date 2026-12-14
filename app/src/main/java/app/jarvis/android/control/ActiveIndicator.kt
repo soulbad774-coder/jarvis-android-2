@@ -13,6 +13,7 @@ import android.view.WindowManager
 import android.widget.TextView
 import app.jarvis.android.Diag
 import app.jarvis.android.MainActivity
+import app.jarvis.android.UnlockActivity
 
 /**
  * The floating JARVIS bubble over other apps. It shows as soon as Phone control (the
@@ -94,11 +95,17 @@ class ActiveIndicator(private val service: ControlService) {
             .onFailure { Diag.w("session: bubble failed (${it.javaClass.simpleName})") }
     }
 
-    /** Same as long-pressing Home with JARVIS as the assistant: MainActivity starts listening. */
+    /**
+     * Unlocked phone: same as long-pressing Home with JARVIS as the assistant (MainActivity listens).
+     * Locked phone: the lock-screen card (UnlockActivity), so nothing personal is shown.
+     */
     private fun startListening() {
-        val intent = Intent(service, MainActivity::class.java)
-            .setAction(Intent.ACTION_ASSIST)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        val locked = LockedUse.locked(service)
+        val intent = if (locked) {
+            Intent(service, UnlockActivity::class.java)
+        } else {
+            Intent(service, MainActivity::class.java).setAction(Intent.ACTION_ASSIST)
+        }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
         runCatching { service.startActivity(intent) }
             .onFailure { Diag.w("session: bubble tap could not open JARVIS (${it.javaClass.simpleName})") }
     }
