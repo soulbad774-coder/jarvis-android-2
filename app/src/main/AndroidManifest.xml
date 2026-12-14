@@ -22,9 +22,10 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- Background listening: a foreground service with a visible notification. -->
+    <!-- Background listening and inbuilt lock-screen music playback. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
     <!-- Apps JARVIS hands work to (Android 11+ hides other apps unless listed). -->
     <queries>
@@ -130,6 +131,10 @@
             android:name=".assistant.VoiceService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+        <service
+            android:name=".media.MusicPlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
         <receiver
             android:name=".reminders.Reminders$ReminderReceiver"
             android:exported="false" />
