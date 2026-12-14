@@ -22,6 +22,8 @@ object QuickCommands {
         val percent = Regex("\\d{1,3}").find(text)?.value?.toInt()?.coerceIn(0, 100)
             ?: words.indexOfFirst { Regex("\\b$it\\b").containsMatchIn(text) }.takeIf { it >= 0 }?.let { (it + 1) * 10 }
         return when {
+            Regex("\\b(developer|devloper|creator|programmer)\\b|who (made|built|created|developed|designed|programmed) (you|u)\\b|(kisne|किसने).*(banaya|bnaya|banai|बनाया|बनाई)|(tumhara|aapka|tera|tumhare|aapke) (maker|malik|banane wala)").containsMatchIn(text) ->
+                "My developer is Ruhullah Hussain Dar, Boss."
             Regex("\\block (the |my )?phone\\b|\\bphone lock\\b").containsMatchIn(text) -> {
                 val done = app.jarvis.android.control.ControlService.instance
                     ?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) == true
