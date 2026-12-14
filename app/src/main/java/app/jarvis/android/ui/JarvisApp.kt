@@ -1,6 +1,7 @@
 package app.jarvis.android.ui
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -17,6 +18,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -24,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
@@ -48,22 +51,27 @@ fun JarvisApp(assistant: AssistantViewModel) {
     val activity by assistant.activity.collectAsStateWithLifecycle()
     val level by assistant.level.collectAsStateWithLifecycle()
     val task by assistant.task.collectAsStateWithLifecycle()
+    val voiceOpenHub by HoloHubBus.open.collectAsStateWithLifecycle()
     var onboarded by rememberSaveable { mutableStateOf(assistant.onboarded) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
 
     JarvisTheme {
         Surface(color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
-            var studio by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
-            if (studio) {
-                HoloStudioScreen { studio = false }
-            } else {
-                Box(Modifier.fillMaxSize()) {
+            var studio by rememberSaveable { mutableStateOf(false) }
+            var holoHub by rememberSaveable { mutableStateOf(false) }
+            when {
+                studio -> HoloStudioScreen { studio = false }
+                holoHub || voiceOpenHub -> HoloHubScreen {
+                    holoHub = false
+                    HoloHubBus.closeHub()
+                }
+                else -> Box(Modifier.fillMaxSize()) {
                     Content(assistant, state, localPhase, level, task, activity, onboarded, { onboarded = true }, tab) { tab = it }
                     if (onboarded && tab == 0) {
-                        androidx.compose.material3.TextButton(
-                            onClick = { studio = true },
-                            modifier = Modifier.align(androidx.compose.ui.Alignment.TopEnd).safeDrawingPadding(),
-                        ) { Text("3D Skull") }
+                        Row(Modifier.align(Alignment.TopEnd).safeDrawingPadding()) {
+                            TextButton(onClick = { holoHub = true }) { Text("Hologram Hub") }
+                            TextButton(onClick = { studio = true }) { Text("3D Skull") }
+                        }
                     }
                 }
             }
@@ -84,7 +92,6 @@ private fun Content(
     tab: Int,
     setTab: (Int) -> Unit,
 ) {
-    // No Gemini key is fine: voice navigation and local commands work without one.
     if (!onboarded || (assistant.addingKey && !state.hasKey)) {
         Box(Modifier.fillMaxSize().safeDrawingPadding()) {
             Onboarding(assistant, state.hasKey) {
