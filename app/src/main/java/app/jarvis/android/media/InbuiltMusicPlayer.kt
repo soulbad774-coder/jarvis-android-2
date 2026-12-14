@@ -40,6 +40,7 @@ object InbuiltMusicPlayer {
         private set
 
     private var player: MediaPlayer? = null
+    private var appContext: Context? = null
     private var focusRequest: AudioFocusRequest? = null
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
@@ -53,6 +54,7 @@ object InbuiltMusicPlayer {
     }
 
     suspend fun searchAndPlay(context: Context, http: OkHttpClient, query: String): Result<Track> {
+        appContext = context.applicationContext
         val track = findOnlineTrack(http, query)
             ?: return Result.failure(IllegalStateException("No online stream found for \"$query\"."))
         return withContext(Dispatchers.Main) {
@@ -85,6 +87,10 @@ object InbuiltMusicPlayer {
         releasePlayer()
         currentTrack = null
         isPlaying = false
+        appContext?.let {
+            stopForegroundService(it)
+            abandonFocus(it)
+        }
         return hadTrack
     }
 
@@ -148,6 +154,7 @@ object InbuiltMusicPlayer {
     }
 
     private fun playTrack(context: Context, track: Track): Result<Track> = runCatching {
+        appContext = context.applicationContext
         releasePlayer()
         requestFocus(context)
         val mp = MediaPlayer().apply {
@@ -161,18 +168,18 @@ object InbuiltMusicPlayer {
             setDataSource(track.streamUrl)
             setOnPreparedListener {
                 it.start()
-                isPlaying = true
-                currentTrack = track
+                this@InbuiltMusicPlayer.isPlaying = true
+                this@InbuiltMusicPlayer.currentTrack = track
                 startForegroundService(context)
                 Diag.i("music: playing inbuilt '${track.title}'")
             }
             setOnCompletionListener {
-                isPlaying = false
+                this@InbuiltMusicPlayer.isPlaying = false
                 stopForegroundService(context)
             }
             setOnErrorListener { _, what, extra ->
                 Diag.w("music: player error ($what/$extra)")
-                isPlaying = false
+                this@InbuiltMusicPlayer.isPlaying = false
                 stopForegroundService(context)
                 true
             }
@@ -208,6 +215,17 @@ object InbuiltMusicPlayer {
         } else {
             @Suppress("DEPRECATION")
             am.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+        }
+    }
+
+    private fun abandonFocus(context: Context) {
+        val am = context.getSystemService(AudioManager::class.java) ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            focusRequest?.let { am.abandonAudioFocusRequest(it) }
+            focusRequest = null
+        } else {
+            @Suppress("DEPRECATION")
+            am.abandonAudioFocus(focusListener)
         }
     }
 
