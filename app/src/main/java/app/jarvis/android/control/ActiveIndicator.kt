@@ -1,10 +1,16 @@
 package app.jarvis.android.control
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -16,22 +22,30 @@ import app.jarvis.android.MainActivity
 import app.jarvis.android.UnlockActivity
 
 /**
- * The floating JARVIS bubble over other apps. It shows as soon as Phone control (the
- * accessibility service) is on. Drag it anywhere; tap it to start listening: JARVIS comes to
- * the front for a moment, starts the mic, and keeps listening in other apps (VoiceService).
+ * The floating JARVIS bubble over other apps. Works via TYPE_APPLICATION_OVERLAY as soon
+ * as "Appear on top" is granted (even before Accessibility is turned on), and falls back to
+ * TYPE_ACCESSIBILITY_OVERLAY when attached to [ControlService].
  */
-class ActiveIndicator(private val service: ControlService) {
-    private val windows = service.getSystemService(WindowManager::class.java)
+class ActiveIndicator(private val context: Context) {
+    private val windows = context.getSystemService(WindowManager::class.java)
     private var view: View? = null
     private var params: WindowManager.LayoutParams? = null
 
     @SuppressLint("ClickableViewAccessibility")
     fun show() {
-        if (view != null) return
-        val density = service.resources.displayMetrics.density
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Handler(Looper.getMainLooper()).post { show() }
+            return
+        }
+        if (view != null || sharedView != null) return
+        val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
+        val isAccessibility = context is ControlService
+        if (!canOverlay && !isAccessibility) return
+
+        val density = context.resources.displayMetrics.density
         val size = (56 * density).toInt()
         val slop = (8 * density)
-        val bubble = TextView(service).apply {
+        val bubble = TextView(context).apply {
             text = "🎤"
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
@@ -39,20 +53,25 @@ class ActiveIndicator(private val service: ControlService) {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setStroke((2 * density).toInt(), Color.CYAN)
-                setColor(Color.argb(210, 0, 110, 120))
+                setColor(Color.argb(220, 0, 110, 120))
             }
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val windowType = if (canOverlay && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
         }
         val lp = WindowManager.LayoutParams(
             size,
             size,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            windowType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = service.resources.displayMetrics.widthPixels - size - (8 * density).toInt()
-            y = (160 * density).toInt()
+            x = context.resources.displayMetrics.widthPixels - size - (10 * density).toInt()
+            y = (180 * density).toInt()
         }
 
         var downX = 0f
@@ -90,30 +109,49 @@ class ActiveIndicator(private val service: ControlService) {
         runCatching { windows.addView(bubble, lp) }
             .onSuccess {
                 view = bubble
+                sharedView = bubble
                 params = lp
+                Diag.i("session: bubble shown")
             }
             .onFailure { Diag.w("session: bubble failed (${it.javaClass.simpleName})") }
     }
 
-    /**
-     * Unlocked phone: same as long-pressing Home with JARVIS as the assistant (MainActivity listens).
-     * Locked phone: the lock-screen card (UnlockActivity), so nothing personal is shown.
-     */
     private fun startListening() {
-        val locked = LockedUse.locked(service)
+        val locked = LockedUse.locked(context)
         val intent = if (locked) {
-            Intent(service, UnlockActivity::class.java)
+            Intent(context, UnlockActivity::class.java)
         } else {
-            Intent(service, MainActivity::class.java).setAction(Intent.ACTION_ASSIST)
+            Intent(context, MainActivity::class.java).setAction(Intent.ACTION_ASSIST)
         }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-        runCatching { service.startActivity(intent) }
+        runCatching { context.startActivity(intent) }
             .onFailure { Diag.w("session: bubble tap could not open JARVIS (${it.javaClass.simpleName})") }
     }
 
     fun hide() {
         val bubble = view ?: return
         view = null
+        if (sharedView === bubble) sharedView = null
         params = null
         runCatching { windows.removeView(bubble) }
+    }
+
+    companion object {
+        @Volatile private var sharedView: View? = null
+        @Volatile private var globalIndicator: ActiveIndicator? = null
+
+        fun ensureShown(context: Context) {
+            val app = context.applicationContext
+            val indicator = globalIndicator ?: ActiveIndicator(app).also { globalIndicator = it }
+            indicator.show()
+        }
+
+        fun openOverlaySettings(context: Context) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(intent) }
+        }
     }
 }
