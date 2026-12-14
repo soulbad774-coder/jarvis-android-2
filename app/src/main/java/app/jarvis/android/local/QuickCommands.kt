@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import app.jarvis.android.ui.HoloHubBus
 
 /** On-device phone commands. [run] returns what to say, or null if [said] isn't one of them. */
 object QuickCommands {
@@ -24,6 +25,14 @@ object QuickCommands {
         return when {
             Regex("\\b(developer|devloper|creator|programmer|owner|founder)\\b|डेवलपर|निर्माता|ڈویلپر|بنایا|who (made|built|created|developed|designed|programmed|owns) (you|u)\\b|(kisne|किसने).*(banaya|bnaya|banai|बनाया|बनाई)|(tumhara|aapka|tera|tumhare|aapke) (maker|malik|banane wala)").containsMatchIn(text) ->
                 "My developer is Ruhullah Hussain Dar, Boss."
+            !locked && ("hologram hub" in text || "hologram project" in text) -> {
+                HoloHubBus.openHub()
+                "Opening Hologram Project Hub, Boss."
+            }
+            !locked && Regex("\\b(x-?ray mode|wireframe mode|blueprint mode|rear view|front view|side view|rotate.*360|slow down.*rotation|automatic scanning|save.*hologram|import.*gallery)\\b").containsMatchIn(text) -> {
+                HoloHubBus.send(text)
+                "Updating hologram view, Boss."
+            }
             Regex("\\block (the |my )?phone\\b|\\bphone lock\\b").containsMatchIn(text) -> {
                 val done = app.jarvis.android.control.ControlService.instance
                     ?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) == true
@@ -96,7 +105,6 @@ object QuickCommands {
         return if (on) "Do not disturb on, Boss." else "Do not disturb off, Boss."
     }
 
-    /** Rings for 15 seconds. */
     private fun find(context: Context): String {
         val tone = RingtoneManager.getRingtone(context, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
             ?: return "I'm here, Boss."
