@@ -1,67 +1,58 @@
 package app.jarvis.android.control
 
+import android.Manifest
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
-import android.net.Uri
+import android.graphics.RectF
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.TextView
+import android.view.animation.LinearInterpolator
 import app.jarvis.android.Diag
 import app.jarvis.android.MainActivity
-import app.jarvis.android.UnlockActivity
+import app.jarvis.android.assistant.VoiceSession
+import app.jarvis.android.local.LocalTurn
+import kotlin.math.sin
 
 /**
- * The floating JARVIS bubble over other apps. Works via TYPE_APPLICATION_OVERLAY as soon
- * as "Appear on top" is granted (even before Accessibility is turned on), and falls back to
- * TYPE_ACCESSIBILITY_OVERLAY when attached to [ControlService].
+ * Animated floating JARVIS HUD orb over other apps (no emoji/sticker).
+ * Tapping starts voice listening directly in the background without opening MainActivity.
  */
 class ActiveIndicator(private val context: Context) {
-    private val windows = context.getSystemService(WindowManager::class.java)
-    private var view: View? = null
-    private var params: WindowManager.LayoutParams? = null
+    private val appContext = context.applicationContext
+    private val windows = appContext.getSystemService(WindowManager::class.java)
 
-    @SuppressLint("ClickableViewAccessibility")
-    fun show() {
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            Handler(Looper.getMainLooper()).post { show() }
-            return
-        }
-        if (view != null || sharedView != null) return
-        val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
-        val isAccessibility = context is ControlService
+    fun show() = showBubble(context)
+
+    fun hide() = hideBubble(appContext)
+
+    private fun showBubble(host: Context) {
+        if (activeView != null) return
+        val canOverlay = Settings.canDrawOverlays(appContext)
+        val isAccessibility = host is ControlService
         if (!canOverlay && !isAccessibility) return
 
-        val density = context.resources.displayMetrics.density
-        val size = (56 * density).toInt()
+        val density = appContext.resources.displayMetrics.density
+        val size = (58 * density).toInt()
         val slop = (8 * density)
-        val bubble = TextView(context).apply {
-            text = "🎤"
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setStroke((2 * density).toInt(), Color.CYAN)
-                setColor(Color.argb(220, 0, 110, 120))
-            }
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        val bubble = JarvisOrbView(appContext)
+
+        val windowType = when {
+            isAccessibility && !canOverlay -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
         }
-        val windowType = if (canOverlay && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-        }
+
         val lp = WindowManager.LayoutParams(
             size,
             size,
@@ -70,8 +61,8 @@ class ActiveIndicator(private val context: Context) {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = context.resources.displayMetrics.widthPixels - size - (10 * density).toInt()
-            y = (180 * density).toInt()
+            x = appContext.resources.displayMetrics.widthPixels - size - (10 * density).toInt()
+            y = (160 * density).toInt()
         }
 
         var downX = 0f
@@ -79,7 +70,8 @@ class ActiveIndicator(private val context: Context) {
         var startX = 0
         var startY = 0
         var moved = false
-        bubble.setOnTouchListener { _, event ->
+        @SuppressLint("ClickableViewAccessibility")
+        val touchListener = View.OnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.rawX; downY = event.rawY
@@ -105,53 +97,128 @@ class ActiveIndicator(private val context: Context) {
                 else -> false
             }
         }
+        bubble.setOnTouchListener(touchListener)
 
         runCatching { windows.addView(bubble, lp) }
-            .onSuccess {
-                view = bubble
-                sharedView = bubble
-                params = lp
-                Diag.i("session: bubble shown")
+            .onSuccess { activeView = bubble }
+            .onFailure {
+                bubble.stopAnim()
+                Diag.w("session: bubble failed (${it.javaClass.simpleName})")
             }
-            .onFailure { Diag.w("session: bubble failed (${it.javaClass.simpleName})") }
     }
 
+    /** Starts listening directly in the background without bringing MainActivity to front. */
     private fun startListening() {
-        val locked = LockedUse.locked(context)
-        val intent = if (locked) {
-            Intent(context, UnlockActivity::class.java)
-        } else {
-            Intent(context, MainActivity::class.java).setAction(Intent.ACTION_ASSIST)
-        }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-        runCatching { context.startActivity(intent) }
-            .onFailure { Diag.w("session: bubble tap could not open JARVIS (${it.javaClass.simpleName})") }
+        val micOk = appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!micOk) {
+            val intent = Intent(appContext, MainActivity::class.java)
+                .setAction(Intent.ACTION_ASSIST)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            runCatching { appContext.startActivity(intent) }
+            return
+        }
+        if (!LocalTurn.get(appContext).start()) {
+            VoiceSession.get(appContext).start()
+        }
     }
 
-    fun hide() {
-        val bubble = view ?: return
-        view = null
-        if (sharedView === bubble) sharedView = null
-        params = null
-        runCatching { windows.removeView(bubble) }
+    private class JarvisOrbView(context: Context) : View(context) {
+        private var phase = 0f
+        private val rectOuter = RectF()
+        private val rectInner = RectF()
+
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(215, 6, 22, 34)
+            style = Paint.Style.FILL
+        }
+        private val outerArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(0, 229, 255)
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val innerArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(210, 132, 255, 255)
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val coreGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(95, 0, 229, 255)
+            style = Paint.Style.FILL
+        }
+        private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(180, 255, 255)
+            style = Paint.Style.FILL
+        }
+
+        private val animator = ValueAnimator.ofFloat(0f, 360f).apply {
+            duration = 2800L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                phase = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+
+        init {
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val cx = w / 2f
+            val cy = h / 2f
+            val r = (minOf(w, h) / 2f) - 4f
+
+            canvas.drawCircle(cx, cy, r, bgPaint)
+
+            outerArcPaint.strokeWidth = r * 0.12f
+            val oR = r * 0.80f
+            rectOuter.set(cx - oR, cy - oR, cx + oR, cy + oR)
+            canvas.drawArc(rectOuter, phase, 110f, false, outerArcPaint)
+            canvas.drawArc(rectOuter, phase + 180f, 110f, false, outerArcPaint)
+
+            innerArcPaint.strokeWidth = r * 0.08f
+            val iR = r * 0.56f
+            rectInner.set(cx - iR, cy - iR, cx + iR, cy + iR)
+            canvas.drawArc(rectInner, -phase * 1.5f, 85f, false, innerArcPaint)
+            canvas.drawArc(rectInner, -phase * 1.5f + 180f, 85f, false, innerArcPaint)
+
+            val pulse = 1f + 0.18f * sin(Math.toRadians((phase * 2f).toDouble())).toFloat()
+            canvas.drawCircle(cx, cy, r * 0.34f * pulse, coreGlowPaint)
+            canvas.drawCircle(cx, cy, r * 0.19f * pulse, corePaint)
+        }
+
+        fun stopAnim() {
+            animator.cancel()
+        }
+
+        override fun onDetachedFromWindow() {
+            stopAnim()
+            super.onDetachedFromWindow()
+        }
     }
 
     companion object {
-        @Volatile private var sharedView: View? = null
-        @Volatile private var globalIndicator: ActiveIndicator? = null
+        @Volatile private var activeView: View? = null
 
-        fun ensureShown(context: Context) {
-            val app = context.applicationContext
-            val indicator = globalIndicator ?: ActiveIndicator(app).also { globalIndicator = it }
-            indicator.show()
+        fun showOverlay(context: Context) {
+            if (Settings.canDrawOverlays(context)) {
+                ActiveIndicator(context.applicationContext).show()
+            }
         }
 
-        fun openOverlaySettings(context: Context) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
-            val intent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:${context.packageName}"),
-            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            runCatching { context.startActivity(intent) }
+        fun hideOverlay(context: Context) {
+            hideBubble(context.applicationContext)
+        }
+
+        private fun hideBubble(appContext: Context) {
+            val bubble = activeView ?: return
+            activeView = null
+            if (bubble is JarvisOrbView) bubble.stopAnim()
+            runCatching { appContext.getSystemService(WindowManager::class.java).removeView(bubble) }
         }
     }
 }
