@@ -201,18 +201,22 @@ class LocalTurn private constructor(private val context: Context) {
         if (awaitingPin) {
             awaitingPin = false
             val pin = texts.firstNotNullOfOrNull(PinUnlock::parse)
-                ?: return reply(LocalResult("I didn't get the PIN, Boss. Say unlock phone to try again."))
-            PinUnlock.unlock(context, pin) { ok ->
-                reply(LocalResult(if (ok) "Unlocked, Boss." else "I couldn't unlock it, Boss."))
-            }
+                ?: return reply(LocalResult("Pin samajh nahi aaya sir. Phir se bolo: phone unlock karo."))
+            // The lock-screen card (if any) must go now, or it covers the PIN pad.
+            app.jarvis.android.UnlockActivity.close()
+            main.postDelayed({
+                PinUnlock.unlock(context, pin) { ok ->
+                    reply(LocalResult(if (ok) "Phone unlock ho gaya sir." else "Unlock nahi ho paaya sir."))
+                }
+            }, 700)
             return
         }
         texts.firstOrNull()?.let { QuickCommands.run(context, it, LockedUse.locked(context)) }?.let { return reply(LocalResult(it)) }
         if (texts.firstOrNull()?.let(PinUnlock::isRequest) == true) {
-            if (!LockedUse.locked(context)) return reply(LocalResult("It's already unlocked, Boss."))
-            if (!offline.available() || ControlService.instance == null) return reply(LocalResult("Voice unlock isn't available, Boss."))
+            if (!LockedUse.locked(context)) return reply(LocalResult("Phone pehle se unlock hai sir."))
+            if (!offline.available() || ControlService.instance == null) return reply(LocalResult("Voice unlock abhi available nahi hai sir."))
             awaitingPin = true
-            return reply(LocalResult("Okay Boss, what's the PIN?"))
+            return reply(LocalResult("Pin kya hai sir?"))
         }
         ControlService.instance?.overlay?.showListening(false)
         // Only the name ("Hey Jarvis") with nothing asked: just listen once more.
