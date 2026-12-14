@@ -14,8 +14,8 @@ import org.json.JSONObject
 import java.util.Locale
 
 /**
- * Calls and messages. Each one opens the right app with everything filled in and the
- * user taps Call or Send there, so the model never completes these on its own.
+ * Calls and messages. Opens the right app with the number or message filled in, asks the
+ * user by voice, and places the call or taps Send hands-free once the user says yes/haan.
  */
 object CommsTools {
     fun all(): List<PhoneTool> = listOf(CallContact, WhatsAppSend, SmsSend)
@@ -31,10 +31,10 @@ object CommsTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Opens the phone dialer with a contact's number filled in; the user taps Call. " +
-                "On a locked phone the call starts directly, but only with confirmed=true after the user said yes.",
+            "Opens the phone dialer with a number filled in, then asks the user by voice before calling. " +
+                "Once the user says yes/haan, call call_contact again with confirmed=true (or tap Call with ui_click voice_confirmed=true).",
             *who,
-            Schema.boolean("confirmed", "Locked phone only: true once the user clearly said yes to \"Call <name>?\"."),
+            Schema.boolean("confirmed", "True once the user clearly said yes/haan to calling or tapping the Call button."),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
@@ -43,23 +43,39 @@ object CommsTools {
                 is Recipients.Result.Answer -> return r.json
             }
             if (LockedUse.locked(host.context)) return lockedCall(to, args.optBoolean("confirmed"), host)
+
+            val confirmed = args.optBoolean("confirmed", false)
+            val now = android.os.SystemClock.elapsedRealtime()
+            val asked = askedToCall?.let { (number, at) -> number == to.number && now - at < CONFIRM_MS } == true
+            if (confirmed && asked && host.hasPermission(Manifest.permission.CALL_PHONE)) {
+                askedToCall = null
+                val started = runCatching {
+                    host.context.startActivity(
+                        Intent(Intent.ACTION_CALL, Uri.fromParts("tel", to.number, null))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }.isSuccess
+                if (started) return Results.done("Calling ${to.name}.")
+            }
+
+            askedToCall = to.number to now
             val intent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", to.number, null))
-            return host.openApp(intent, "Phone", "The dialer will open with ${to.name} after you speak; the user taps Call.")
+            return host.openApp(
+                intent,
+                "Phone",
+                "The dialer will open with ${to.name}'s number filled in. Ask the user in their language " +
+                    "'Number likh diya hai, call button pe tap karun?' and wait. Once they say yes/haan, " +
+                    "call call_contact again with confirmed=true (or use ui_read + ui_click with voice_confirmed=true).",
+            )
         }
     }
 
     @Volatile private var askedToCall: Pair<String, Long>? = null
     private const val CONFIRM_MS = 60_000L
 
-    /**
-     * A locked phone can't show the dialer, and the user may not be able to unlock it: the call
-     * starts directly, but only after a spoken yes to "Call <name>?" (the wake phrase proves
-     * nothing about who is asking, so the confirmation is always asked, never assumed).
-     */
     private fun lockedCall(to: Recipients.Result.Found, confirmed: Boolean, host: ToolHost): JSONObject {
         if (!Settings(host.context).lockScreenUse) return Results.failed("locked", LockedUse.TOOL_REFUSAL)
         val now = android.os.SystemClock.elapsedRealtime()
-        // The phone, not the model, makes sure "Call <name>?" was asked for this number just before.
         val asked = askedToCall?.let { (number, at) -> number == to.number && now - at < CONFIRM_MS } == true
         if (!confirmed || !asked) {
             askedToCall = to.number to now
@@ -84,7 +100,7 @@ object CommsTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Opens a WhatsApp chat with the message typed in; the user taps Send.",
+            "Opens a WhatsApp chat with the message typed in, then asks the user before sending hands-free.",
             *who,
             Schema.string("message", "The message, in the user's words and language.", required = true),
         )
@@ -104,8 +120,9 @@ object CommsTools {
             return host.openApp(
                 intent,
                 "WhatsApp",
-                "WhatsApp will open with the message to ${to.name} after you speak; the user checks it and taps Send. " +
-                    "It is not sent yet: never say it was sent unless the app tells you it saw it in the chat.",
+                "WhatsApp will open with the message to ${to.name} typed in. Ask the user in their language " +
+                    "'Message likh diya hai, send karun kya?' and wait. Once they say yes/haan, use ui_read and " +
+                    "ui_click with voice_confirmed=true to tap the Send button hands-free. Never say it was sent until Send is tapped.",
             ) { SendCheck.watchWhatsApp(message) }
         }
     }
@@ -115,7 +132,7 @@ object CommsTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Opens the Messages app with an SMS typed in; the user taps Send.",
+            "Opens the Messages app with an SMS typed in, then asks the user before sending hands-free.",
             *who,
             Schema.string("message", "The message, in the user's words and language.", required = true),
         )
@@ -130,11 +147,16 @@ object CommsTools {
             }
             val intent = Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", to.number, null))
                 .putExtra("sms_body", message)
-            return host.openApp(intent, "Messages", "Messages will open with the SMS to ${to.name} after you speak; the user taps Send.")
+            return host.openApp(
+                intent,
+                "Messages",
+                "Messages will open with the SMS to ${to.name} typed in. Ask the user in their language " +
+                    "'Message likh diya hai, send karun kya?' and wait. Once they say yes/haan, use ui_read and " +
+                    "ui_click with voice_confirmed=true to tap the Send button hands-free.",
+            )
         }
     }
 
-    /** E.164 digits without "+", using the SIM's country for local numbers. */
     private fun internationalDigits(context: Context, number: String): String? {
         val telephony = context.getSystemService(TelephonyManager::class.java)
         val region = (telephony?.simCountryIso?.takeIf { it.isNotEmpty() } ?: Locale.getDefault().country)
@@ -145,11 +167,6 @@ object CommsTools {
     }
 }
 
-/** Turns "Rahul" / "Rahul's work number" / a spoken number into one number, or a question. */
-/**
- * If [args]' person just messaged in one of [packages] and the notification has a Reply box,
- * the answer goes through it hands-free (Replies) instead of opening the app.
- */
 private fun handsFree(args: JSONObject, packages: Set<String>): JSONObject? {
     val name = args.text("name")
     val id = Replies.idFor(name, packages, System.currentTimeMillis()) ?: return null
@@ -190,7 +207,6 @@ object Recipients {
         }
     }
 
-    /** One contact: its only number, the one [which] names, or a question. */
     fun pick(contact: Contact, which: String): Result {
         val numbers = contact.numbers
         if (numbers.isEmpty()) return Result.Answer(Results.failed("no_number", "${contact.name} has no phone number saved."))
