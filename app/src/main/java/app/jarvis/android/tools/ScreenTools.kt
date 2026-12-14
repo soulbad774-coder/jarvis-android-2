@@ -13,14 +13,13 @@ import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 /**
- * Phone control through Accessibility, same tool names as desktop. The model reads the
- * screen, then taps / types / scrolls by element number. Risky taps wait for the user's
- * Allow on JARVIS's own card; money, password and settings apps are never touched.
+ * Phone control through Accessibility. Outgoing taps (Send, Call, Reply) ask the user by
+ * voice first and run hands-free once the user says yes/haan (`voice_confirmed=true`).
+ * Destructive taps still need Allow on screen; money, password and settings apps stay blocked.
  */
 object ScreenTools {
     fun all(): List<PhoneTool> = listOf(UiRead, UiClick, UiTapSeen, UiType, UiScroll, UiKey, HandToUser)
 
-    /** The control service, or the tool result explaining why it can't be used. */
     private fun control(): Pair<ControlService?, JSONObject?> {
         val service = ControlService.instance
             ?: return null to Results.failed(
@@ -33,7 +32,6 @@ object ScreenTools {
         return service to null
     }
 
-    /** Reads the screen after an action, so the model sees the result without another call. */
     private suspend fun afterAction(service: ControlService, did: String): JSONObject {
         service.overlay.showActive()
         delay(SETTLE_MS)
@@ -47,12 +45,21 @@ object ScreenTools {
         "${Branding.ASSISTANT_NAME} doesn't read or touch $app (money, passwords, app store or settings). The user does this part.",
     )
 
-    /** Paying is always the user's: a pay or buy tap is refused, not offered on the Allow card. */
     private fun payment(label: String) = Results.failed(
         "payment_is_users",
         "\"${ScreenText.shorten(label.ifEmpty { "This" })}\" pays. Stop here: tell the user the total on screen and that they " +
             "tap it and pay themselves. Don't try another way.",
     )
+
+    private fun askVoiceFirst(label: String, toolName: String): JSONObject {
+        val shortLabel = ScreenText.shorten(label.ifEmpty { "this button" })
+        return Results.failed(
+            "confirm_voice",
+            "Ask the user by voice first before tapping \"$shortLabel\" (e.g. 'Message likh diya hai, send karun kya?' or " +
+                "'Number likh diya hai, call button pe tap karun?'). Wait for their answer, and call $toolName again " +
+                "with voice_confirmed=true only after they clearly say yes/haan.",
+        )
+    }
 
     private object UiRead : PhoneTool {
         override val name = "ui_read"
@@ -82,10 +89,12 @@ object ScreenTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Taps an element from the last ui_read, by number (preferred) or exact label. Send, call, " +
-                "delete, book and similar taps show the user an Allow button first; pay and buy taps are refused.",
+            "Taps an element from the last ui_read, by number (preferred) or exact label. For Send, Call, " +
+                "Reply and similar outgoing buttons, ask the user by voice first and pass voice_confirmed=true " +
+                "once they say yes/haan (no screen tap needed). Destructive taps show Allow; pay taps are refused.",
             Schema.integer("number", "Element number from ui_read."),
             Schema.string("label", "The element's label, if no number."),
+            Schema.boolean("voice_confirmed", "True ONLY after you asked the user and they clearly said yes/haan to tapping Send, Call, Reply, etc."),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
@@ -102,17 +111,22 @@ object ScreenTools {
             val label = service.labelOf(target)
             val risk = ControlRules.clickRisk(label, target.viewIdResourceName.orEmpty())
             if (risk == ControlRules.Risk.Money) return payment(label)
+            val voiceConfirmed = args.optBoolean("voice_confirmed", false)
             var approval: ActionGate.Approval? = null
             if (risk != ControlRules.Risk.Safe) {
-                val what = "Tap \"${ScreenText.shorten(label.ifEmpty { "this button" })}\""
-                approval = service.overlay.approve(what, service.approvalKey(target))
-                    ?: return Results.failed("cancelled", "The user didn't allow it. Don't try again unless they ask.")
+                if (risk == ControlRules.Risk.Outgoing) {
+                    if (!voiceConfirmed) return askVoiceFirst(label, name)
+                    approval = service.voiceApprove(target)
+                } else {
+                    val what = "Tap \"${ScreenText.shorten(label.ifEmpty { "this button" })}\""
+                    approval = service.overlay.approve(what, service.approvalKey(target))
+                        ?: return Results.failed("cancelled", "The user didn't allow it. Don't try again unless they ask.")
+                }
             }
             if (!service.click(target, approval)) return Results.failed("tap_failed", "The tap didn't go through.")
             return afterAction(service, "Tapped \"${ScreenText.shorten(label)}\".")
         }
 
-        /** (node, null) when found, (null, question) when several labels match, null when none. */
         private fun target(service: ControlService, args: JSONObject): Pair<AccessibilityNodeInfo?, JSONObject?>? {
             val number = args.optInt("number", 0)
             if (number > 0) return service.node(number)?.let { it to null }
@@ -136,7 +150,7 @@ object ScreenTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Types text into a field (replacing what's there). Doesn't send; tap Send separately.",
+            "Types text into a field (replacing what's there). Doesn't send; ask the user before tapping Send.",
             Schema.string("text", "Exactly what to type, in the user's words.", required = true),
             Schema.integer("number", "Field number from ui_read; empty for the focused field."),
         )
@@ -154,19 +168,15 @@ object ScreenTools {
         }
     }
 
-    /**
-     * Click-by-sight: for buttons ui_read can't name (games, image-only buttons, canvases).
-     * The tap's risk is the worst of what the model asked for, what Gemini saw there and the
-     * control Android reports at that point, so a mislabelled Send still asks for Allow.
-     */
     private object UiTapSeen : PhoneTool {
         override val name = "ui_tap_seen"
 
         override fun declaration() = Schema.function(
             name,
             "Taps something by looking at the screen. Only when ui_read doesn't list it (image buttons, " +
-                "games). Sends a screenshot to Gemini. Send, call, delete and similar taps show Allow first; pay is refused.",
-            Schema.string("target", "What to tap, as seen: e.g. \"the red play button in the middle\".", required = true),
+                "games). Sends a screenshot to Gemini. For Send/Call, ask the user by voice first and pass voice_confirmed=true.",
+            Schema.string("target", "What to tap, as seen: e.g. \"the green send button\".", required = true),
+            Schema.boolean("voice_confirmed", "True ONLY after you asked the user and they clearly said yes/haan to tapping Send, Call, etc."),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
@@ -199,23 +209,24 @@ object ScreenTools {
             ).maxBy { it.ordinal }
             val name = ScreenText.shorten(label.ifEmpty { seen.sees }.ifEmpty { target })
             if (risk == ControlRules.Risk.Money) return payment(name)
+            val voiceConfirmed = args.optBoolean("voice_confirmed", false)
             var approval: ActionGate.Approval? = null
             val seenLabel = listOf(target, seen.sees).joinToString(" ")
             if (risk != ControlRules.Risk.Safe) {
                 val gateKey = ActionGate.key(there.ifEmpty { pkg }, listOf(seenLabel, label).joinToString(" "), node?.viewIdResourceName.orEmpty())
-                approval = service.overlay.approve("Tap \"$name\"", gateKey)
-                    ?: return Results.failed("cancelled", "The user didn't allow it. Don't try again unless they ask.")
+                if (risk == ControlRules.Risk.Outgoing) {
+                    if (!voiceConfirmed) return askVoiceFirst(name, this.name)
+                    approval = service.voiceApproveKey(gateKey)
+                } else {
+                    approval = service.overlay.approve("Tap \"$name\"", gateKey)
+                        ?: return Results.failed("cancelled", "The user didn't allow it. Don't try again unless they ask.")
+                }
             }
             if (!service.tapAt(seen.x, seen.y, seenLabel, approval)) return Results.failed("tap_failed", "The tap didn't go through.")
             return afterAction(service, "Tapped \"$name\" (by sight).")
         }
     }
 
-    /**
-     * Secure-screen handover: the steps JARVIS must not do (paying, a PIN, a password, an OTP,
-     * a banking or UPI app) go to the user with a "Your turn" card; after Done, JARVIS reads
-     * the screen again and carries on with the rest of the task.
-     */
     private object HandToUser : PhoneTool {
         override val name = "hand_to_user"
 
