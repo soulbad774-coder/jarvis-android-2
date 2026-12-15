@@ -18,7 +18,8 @@ object GeminiText {
     data class Reply(val text: String, val sources: List<Source>)
 
     private const val ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
-    const val MODEL = "gemini-flash-latest"
+    const val MODEL = "gemini-2.5-flash"
+    private const val FALLBACK_MODEL = "gemini-2.0-flash"
 
     /** Throws [IOException] on network trouble or any non-success answer (message has the HTTP code only). */
     fun generate(
@@ -35,8 +36,16 @@ object GeminiText {
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", user)))))
             .put("generationConfig", JSONObject().put("temperature", temperature).put("maxOutputTokens", maxTokens))
         if (search) body.put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+        return try {
+            generate(http, key, body, MODEL)
+        } catch (_: IOException) {
+            generate(http, key, body, FALLBACK_MODEL)
+        }
+    }
+
+    private fun generate(http: OkHttpClient, key: String, body: JSONObject, model: String): Reply {
         val request = Request.Builder()
-            .url("$ENDPOINT/$MODEL:generateContent")
+            .url("$ENDPOINT/$model:generateContent")
             .header("x-goog-api-key", key)
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()

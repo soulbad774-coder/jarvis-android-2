@@ -51,7 +51,7 @@ object SystemControlTools {
                     @Suppress("DEPRECATION")
                     if (wm.setWifiEnabled(turnOn)) return Results.done("Wi-Fi turned ${if (turnOn) "on" else "off"}.")
                 }
-                val svc = ControlService.current()
+                val svc = ControlService.instance
                 if (svc != null) {
                     svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
                     delay(650)
@@ -68,7 +68,7 @@ object SystemControlTools {
             }
 
             // Hotspot
-            val svc = ControlService.current()
+            val svc = ControlService.instance
             if (svc != null) {
                 svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
                 delay(650)
@@ -127,7 +127,7 @@ object SystemControlTools {
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
             val target = args.text("app_name").trim()
-            val svc = ControlService.current()
+            val svc = ControlService.instance
                 ?: return Results.failed("no_accessibility", "Enable JARVIS Accessibility service first to close recent apps.")
 
             svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)

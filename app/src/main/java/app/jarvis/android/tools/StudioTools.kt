@@ -5,11 +5,18 @@ import android.content.ClipboardManager
 import app.jarvis.android.Diag
 import app.jarvis.android.data.GeminiText
 import app.jarvis.android.data.KeyVault
+import android.util.Xml
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
+import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.io.IOException
+import java.io.StringReader
+import java.net.URLEncoder
 
 /**
  * Things JARVIS does inside the app with the user's own Gemini key, no browser and no other
@@ -41,12 +48,133 @@ object StudioTools {
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
             val query = args.text("query").take(400).ifEmpty { return Results.failed("no_query", "Ask what to look up.") }
-            val key = key(host) ?: return noKey()
-            return try {
-                val reply = withContext(Dispatchers.IO) { GeminiText.generate(host.http, key, ResearchRules.SEARCH_SYSTEM, query, search = true, temperature = 0.2, maxTokens = 1500) }
-                Results.done(ResearchRules.research(reply.text, reply.sources.map { it.title to it.url }))
+            val apiKey = key(host)?.takeIf { it.isNotBlank() }
+            return if (apiKey == null) {
+                searchFallback(host.http, query)
+            } else {
+                try {
+                    val reply = withContext(Dispatchers.IO) {
+                        GeminiText.generate(host.http, apiKey, ResearchRules.SEARCH_SYSTEM, query, search = true, temperature = 0.2, maxTokens = 1500)
+                    }
+                    Results.done(ResearchRules.research(reply.text, reply.sources.map { it.title to it.url }))
+                } catch (e: IOException) {
+                    Diag.w("studio: Gemini search failed; trying in-app sources")
+                    searchFallback(host.http, query)
+                }
+            }
+        }
+
+        private suspend fun searchFallback(http: OkHttpClient, query: String): JSONObject = withContext(Dispatchers.IO) {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val snippets = mutableListOf<String>()
+            val sources = mutableListOf<Pair<String, String>>()
+            val failures = mutableListOf<String>()
+
+            fun fetch(label: String, block: () -> Unit) {
+                try {
+                    block()
+                } catch (e: IOException) {
+                    failures += label
+                    Diag.w("studio: $label fallback failed (${e.message?.take(20)})")
+                }
+            }
+
+            fetch("DuckDuckGo") {
+                val json = getJson(http, "https://api.duckduckgo.com/?q=$encoded&format=json&no_html=1&skip_disambig=1")
+                json.optString("AbstractText").takeIf(String::isNotBlank)?.let {
+                    snippets += it
+                    json.optString("AbstractURL").takeIf(String::isNotBlank)?.let { url ->
+                        sources += json.optString("Heading").ifBlank { "DuckDuckGo" } to url
+                    }
+                }
+                collectDuckTopics(json.optJSONArray("RelatedTopics"), snippets, sources)
+            }
+            fetch("Google News") {
+                val url = "https://news.google.com/rss/search?q=$encoded&hl=en-IN&gl=IN&ceid=IN:en"
+                parseNews(getText(http, url), snippets, sources)
+            }
+            fetch("Wikipedia") {
+                val json = getJson(http, "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encoded&format=json")
+                val results = json.optJSONObject("query")?.optJSONArray("search") ?: JSONArray()
+                for (i in 0 until results.length()) {
+                    val item = results.optJSONObject(i) ?: continue
+                    val title = item.optString("title").takeIf(String::isNotBlank) ?: continue
+                    snippets += "$title: ${item.optString("snippet").replace(Regex("<[^>]*>"), "")}"
+                    sources += title to "https://en.wikipedia.org/wiki/${URLEncoder.encode(title.replace(' ', '_'), "UTF-8")}"
+                }
+            }
+            if (snippets.isEmpty()) {
+                val cause = failures.joinToString()
+                return@withContext Results.failed("studio_failed", "The in-app search sources returned no results${if (cause.isNotEmpty()) " ($cause unavailable)" else ""}. Say so and offer to try again.")
+            }
+            Results.done(ResearchRules.research(snippets.distinct().joinToString("\n"), sources.distinctBy { it.second }))
+        }
+
+        private fun getText(http: OkHttpClient, url: String): String {
+            val request = Request.Builder().url(url).header("User-Agent", "JARVIS Android").build()
+            http.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+                return response.body?.string().orEmpty()
+            }
+        }
+
+        private fun getJson(http: OkHttpClient, url: String): JSONObject =
+            try {
+                JSONObject(getText(http, url))
+            } catch (e: org.json.JSONException) {
+                throw IOException("bad JSON", e)
+            }
+
+        private fun collectDuckTopics(topics: JSONArray?, snippets: MutableList<String>, sources: MutableList<Pair<String, String>>) {
+            for (i in 0 until (topics?.length() ?: 0)) {
+                val topic = topics?.optJSONObject(i) ?: continue
+                val nested = topic.optJSONArray("Topics")
+                if (nested != null) {
+                    collectDuckTopics(nested, snippets, sources)
+                    continue
+                }
+                val text = topic.optString("Text").takeIf(String::isNotBlank) ?: continue
+                snippets += text
+                topic.optString("FirstURL").takeIf(String::isNotBlank)?.let { sources += text.substringBefore(" - ") to it }
+            }
+        }
+
+        private fun parseNews(xml: String, snippets: MutableList<String>, sources: MutableList<Pair<String, String>>) {
+            val parser = Xml.newPullParser()
+            try {
+                parser.setInput(StringReader(xml))
+                var event = parser.eventType
+                var inItem = false
+                var title = ""
+                var link = ""
+                var description = ""
+                while (event != XmlPullParser.END_DOCUMENT) {
+                    when (event) {
+                        XmlPullParser.START_TAG -> when (parser.name) {
+                            "item" -> {
+                                inItem = true
+                                title = ""
+                                link = ""
+                                description = ""
+                            }
+                            "title" -> if (inItem) title = parser.nextText()
+                            "link" -> if (inItem) link = parser.nextText()
+                            "description" -> if (inItem) description = parser.nextText()
+                        }
+                        XmlPullParser.END_TAG -> if (parser.name == "item" && inItem) {
+                            if (title.isNotBlank()) {
+                                snippets += if (description.isBlank()) title else "$title: ${description.replace(Regex("<[^>]*>"), "")}"
+                                if (link.startsWith("http")) sources += title to link
+                            }
+                            inItem = false
+                        }
+                    }
+                    event = parser.next()
+                }
+            } catch (e: org.xmlpull.v1.XmlPullParserException) {
+                throw IOException("invalid news feed", e)
             } catch (e: IOException) {
-                failed(e, "The web search")
+                throw IOException("invalid news feed", e)
             }
         }
     }

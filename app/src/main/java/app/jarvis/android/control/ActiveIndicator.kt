@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.SweepGradient
@@ -140,6 +141,7 @@ class ActiveIndicator(private val context: Context) {
         private var listenSweep = 0f
         private val oval = RectF()
         private val statusRect = RectF()
+        private val clipCircle = Path()
         private val gradMatrix = Matrix()
 
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -200,6 +202,11 @@ class ActiveIndicator(private val context: Context) {
             val cy = h / 2f
             val r = (minOf(w, h) / 2f) - 5f
 
+            canvas.save()
+            clipCircle.rewind()
+            clipCircle.addCircle(cx, cy, minOf(w, h) / 2f, Path.Direction.CW)
+            canvas.clipPath(clipCircle)
+
             // Circular core sphere
             canvas.drawCircle(cx, cy, r, bgPaint)
             rimPaint.strokeWidth = r * 0.05f
@@ -250,6 +257,7 @@ class ActiveIndicator(private val context: Context) {
                 canvas.drawArc(statusRect, phase * 2f, 360f, false, statusPaint)
                 statusPaint.shader = null
             }
+            canvas.restore()
         }
 
         fun stopAnim() { animator.cancel() }
