@@ -398,9 +398,9 @@ class LocalTurn private constructor(private val context: Context) {
     }
 
     companion object {
-        private const val MIC_HANDOVER_MS = 300L
-        private const val TONE_MS = 250L
-        private const val SETTLE_MS = 700L // the screen changes after a tap before listening again
+        private const val MIC_HANDOVER_MS = 120L
+        private const val TONE_MS = 120L
+        private const val SETTLE_MS = 350L // the screen changes after a tap before listening again
         /** Commands after which listening closes. */
         private val ENDS = setOf(LocalCommand.Stop, LocalCommand.StopListening, LocalCommand.TurnOff, LocalCommand.HandsFreeOff)
         private const val VOICE_IDLE_MS = 5 * 60_000L // keeps the speech model and voice loaded

@@ -38,7 +38,7 @@ class MusicPause(context: Context) {
         }
     }
 
-    private val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+    private val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
         .setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ASSISTANT)
@@ -124,12 +124,14 @@ class MusicPause(context: Context) {
     }
 
     private companion object {
-        const val VERIFY_MS = 700L
-        const val PRESS_AFTER_MS = 350L
+        const val VERIFY_MS = 120L
+        const val PRESS_AFTER_MS = 120L
         const val ENSURE_MS = 1_500L
     }
 }
 
 /** True while some app plays media; pair it with "our speaker is silent" during a session. */
 fun othersPlaying(audio: AudioManager): Boolean =
-    audio.isMusicActive && audio.activePlaybackConfigurations.any { it.audioAttributes.usage == AudioAttributes.USAGE_MEDIA }
+    audio.isMusicActive && audio.activePlaybackConfigurations.any {
+        it.audioAttributes.usage == AudioAttributes.USAGE_MEDIA || it.audioAttributes.usage == AudioAttributes.USAGE_UNKNOWN
+    }
