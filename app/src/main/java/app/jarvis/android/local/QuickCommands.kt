@@ -140,9 +140,7 @@ object QuickCommands {
             val wifiEnabled = if (isWifi) context.getSystemService(WifiManager::class.java)?.isWifiEnabled else null
             val state = wifiEnabled ?: tile?.let(::toggleState)
             if (tile != null && state != null && state != turnOn) {
-                var clickable = tile
-                while (!clickable.isClickable && clickable.parent != null) clickable = clickable.parent
-                clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                clickNode(tile)
             }
             Handler(Looper.getMainLooper()).postDelayed({
                 service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
@@ -204,9 +202,9 @@ object QuickCommands {
     }
 
     private fun clickNode(node: AccessibilityNodeInfo): Boolean {
-        var target = node
-        while (!target.isClickable && target.parent != null) target = target.parent
-        return target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        var target: AccessibilityNodeInfo? = node
+        while (target != null && !target.isClickable) target = target.parent
+        return target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
     }
 
     private fun quiet(context: Context, on: Boolean): String {
