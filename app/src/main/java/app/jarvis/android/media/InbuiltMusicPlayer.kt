@@ -108,15 +108,36 @@ object InbuiltMusicPlayer {
                     .build()
                 http.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
-                    parseTrack(resp.body?.string().orEmpty())
+                    parseSaavnTrack(resp.body?.string().orEmpty())
                 }
             }.getOrNull()
             if (found != null) return@withContext found
         }
-        null
+
+        // Reliable iTunes fallback if Saavn mirrors are unreachable
+        runCatching {
+            val req = Request.Builder()
+                .url("https://itunes.apple.com/search?term=$encoded&media=music&limit=3")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 13)")
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val results = JSONObject(resp.body?.string().orEmpty()).optJSONArray("results") ?: return@use null
+                for (i in 0 until results.length()) {
+                    val item = results.optJSONObject(i) ?: continue
+                    val stream = item.optString("previewUrl")
+                    val title = item.optString("trackName")
+                    val artist = item.optString("artistName")
+                    if (title.isNotEmpty() && stream.startsWith("http")) {
+                        return@withContext Track(title = title, artist = artist, streamUrl = stream)
+                    }
+                }
+                null
+            }
+        }.getOrNull()
     }
 
-    private fun parseTrack(jsonStr: String): Track? {
+    private fun parseSaavnTrack(jsonStr: String): Track? {
         val root = JSONObject(jsonStr)
         val data = root.optJSONObject("data") ?: return null
         val results = data.optJSONArray("results") ?: return null
