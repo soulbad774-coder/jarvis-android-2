@@ -8,10 +8,15 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.graphics.SweepGradient
 import android.hardware.display.DisplayManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Build
 import android.provider.Settings
 import android.view.Display
@@ -24,17 +29,17 @@ import app.jarvis.android.Diag
 import app.jarvis.android.MainActivity
 import app.jarvis.android.assistant.VoiceSession
 import app.jarvis.android.local.LocalTurn
+import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Animated floating JARVIS HUD orb over other apps (no emoji/sticker).
- * Tapping starts voice listening directly in the background without opening MainActivity.
+ * Pure circular J.A.R.V.I.S. holographic orb (inspired by uploaded video) with
+ * angled orbital trails, inner segmented ring, and a Green->Red status ring when listening.
  */
 class ActiveIndicator(private val context: Context) {
     private val appContext = context.applicationContext
 
     fun show() = showBubble(context)
-
     fun hide() = hideBubble(appContext)
 
     private fun showBubble(host: Context) {
@@ -52,20 +57,14 @@ class ActiveIndicator(private val context: Context) {
         val winContext = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && windowType == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY) {
             val dm = appContext.getSystemService(DisplayManager::class.java)
             val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
-            if (display != null) {
-                appContext.createDisplayContext(display).createWindowContext(windowType, null)
-            } else {
-                host
-            }
-        } else {
-            host
-        }
+            if (display != null) appContext.createDisplayContext(display).createWindowContext(windowType, null) else host
+        } else host
         val windows = winContext.getSystemService(WindowManager::class.java) ?: return
 
         val density = appContext.resources.displayMetrics.density
-        val size = (58 * density).toInt()
-        val slop = (8 * density)
-        val bubble = JarvisOrbView(winContext)
+        val size = (68 * density).toInt()
+        val slop = 8 * density
+        val bubble = JarvisCircularOrbView(winContext)
 
         val lp = WindowManager.LayoutParams(
             size,
@@ -105,7 +104,7 @@ class ActiveIndicator(private val context: Context) {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) startListening()
+                    if (!moved) triggerBackgroundListen()
                     true
                 }
                 else -> false
@@ -120,11 +119,11 @@ class ActiveIndicator(private val context: Context) {
             }
             .onFailure {
                 bubble.stopAnim()
-                Diag.w("session: bubble failed (${it.javaClass.simpleName}: ${it.message})")
+                Diag.w("orb: failed (${it.javaClass.simpleName})")
             }
     }
 
-    private fun startListening() {
+    private fun triggerBackgroundListen() {
         val micOk = appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (!micOk) {
             val intent = Intent(appContext, MainActivity::class.java)
@@ -133,45 +132,63 @@ class ActiveIndicator(private val context: Context) {
             runCatching { appContext.startActivity(intent) }
             return
         }
+        // Pause/duck Instagram Reels or YouTube audio so mic hears user clearly
+        pauseBackgroundReels(appContext)
+        setListening(true)
         if (!LocalTurn.get(appContext).start()) {
             VoiceSession.get(appContext).start()
         }
     }
 
-    private class JarvisOrbView(context: Context) : View(context) {
+    private class JarvisCircularOrbView(context: Context) : View(context) {
         private var phase = 0f
-        private val rectOuter = RectF()
-        private val rectInner = RectF()
+        private var listenSweep = 0f
+        private val oval = RectF()
+        private val statusRect = RectF()
+        private val gradMatrix = Matrix()
 
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(220, 6, 22, 34)
+            color = Color.argb(235, 3, 14, 32)
             style = Paint.Style.FILL
         }
-        private val outerArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(0, 229, 255)
+        private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(170, 0, 175, 255)
+            style = Paint.Style.STROKE
+        }
+        private val orbitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(190, 40, 210, 255)
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
         }
-        private val innerArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(215, 132, 255, 255)
+        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(190, 248, 255)
+            style = Paint.Style.FILL
+        }
+        private val segPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(0, 225, 255)
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.BUTT
+        }
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
+            letterSpacing = 0.08f
+        }
+        private val statusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
-        }
-        private val coreGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(95, 0, 229, 255)
-            style = Paint.Style.FILL
-        }
-        private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(180, 255, 255)
-            style = Paint.Style.FILL
         }
 
         private val animator = ValueAnimator.ofFloat(0f, 360f).apply {
-            duration = 2800L
+            duration = 2600L
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener {
                 phase = it.animatedValue as Float
+                if (isListening) {
+                    listenSweep = (listenSweep + 7f) % 360f
+                }
                 invalidate()
             }
             start()
@@ -186,30 +203,61 @@ class ActiveIndicator(private val context: Context) {
             val h = height.toFloat()
             val cx = w / 2f
             val cy = h / 2f
-            val r = (minOf(w, h) / 2f) - 4f
+            val r = (minOf(w, h) / 2f) - 5f
 
+            // Circular core sphere
             canvas.drawCircle(cx, cy, r, bgPaint)
+            rimPaint.strokeWidth = r * 0.05f
+            canvas.drawCircle(cx, cy, r * 0.94f, rimPaint)
 
-            outerArcPaint.strokeWidth = r * 0.12f
-            val oR = r * 0.80f
-            rectOuter.set(cx - oR, cy - oR, cx + oR, cy + oR)
-            canvas.drawArc(rectOuter, phase, 110f, false, outerArcPaint)
-            canvas.drawArc(rectOuter, phase + 180f, 110f, false, outerArcPaint)
+            // Angled elliptical orbital rings (like uploaded video)
+            orbitPaint.strokeWidth = r * 0.045f
+            val angles = floatArrayOf(-32f, 32f, 88f)
+            angles.forEachIndexed { idx, deg ->
+                canvas.save()
+                canvas.rotate(deg + (if (idx == 2) phase * 0.25f else 0f), cx, cy)
+                oval.set(cx - r * 0.88f, cy - r * 0.36f, cx + r * 0.88f, cy + r * 0.36f)
+                canvas.drawOval(oval, orbitPaint)
+                val rad = Math.toRadians((phase * (if (idx % 2 == 0) 1.4f else -1.4f) + idx * 120f).toDouble())
+                val dx = cx + (r * 0.88f * cos(rad)).toFloat()
+                val dy = cy + (r * 0.36f * sin(rad)).toFloat()
+                canvas.drawCircle(dx, dy, r * 0.065f, dotPaint)
+                canvas.restore()
+            }
 
-            innerArcPaint.strokeWidth = r * 0.08f
-            val iR = r * 0.56f
-            rectInner.set(cx - iR, cy - iR, cx + iR, cy + iR)
-            canvas.drawArc(rectInner, -phase * 1.5f, 85f, false, innerArcPaint)
-            canvas.drawArc(rectInner, -phase * 1.5f + 180f, 85f, false, innerArcPaint)
+            // Inner segmented HUD ring
+            segPaint.strokeWidth = r * 0.09f
+            val segR = r * 0.56f
+            oval.set(cx - segR, cy - segR, cx + segR, cy + segR)
+            for (s in 0 until 8) {
+                canvas.drawArc(oval, phase * 0.6f + s * 45f, 28f, false, segPaint)
+            }
 
-            val pulse = 1f + 0.18f * sin(Math.toRadians((phase * 2f).toDouble())).toFloat()
-            canvas.drawCircle(cx, cy, r * 0.34f * pulse, coreGlowPaint)
-            canvas.drawCircle(cx, cy, r * 0.19f * pulse, corePaint)
+            // Center J.A.R.V.I.S. label
+            textPaint.textSize = r * 0.23f
+            val textY = cy - (textPaint.descent() + textPaint.ascent()) / 2f
+            canvas.drawText("J.A.R.V.I.S.", cx, textY, textPaint)
+
+            // Outer Green -> Red loading circle when listening/processing
+            if (isListening) {
+                statusPaint.strokeWidth = r * 0.10f
+                val sr = r + 2f
+                statusRect.set(cx - sr, cy - sr, cx + sr, cy + sr)
+                val sweep = SweepGradient(
+                    cx,
+                    cy,
+                    intArrayOf(Color.rgb(0, 230, 118), Color.rgb(255, 214, 0), Color.rgb(255, 23, 68), Color.rgb(0, 230, 118)),
+                    floatArrayOf(0f, 0.45f, 0.85f, 1f),
+                )
+                gradMatrix.setRotate(phase * 2f, cx, cy)
+                sweep.setLocalMatrix(gradMatrix)
+                statusPaint.shader = sweep
+                canvas.drawArc(statusRect, phase * 2f, 290f, false, statusPaint)
+                statusPaint.shader = null
+            }
         }
 
-        fun stopAnim() {
-            animator.cancel()
-        }
+        fun stopAnim() { animator.cancel() }
 
         override fun onDetachedFromWindow() {
             stopAnim()
@@ -220,11 +268,50 @@ class ActiveIndicator(private val context: Context) {
     companion object {
         @Volatile private var activeView: View? = null
         @Volatile private var activeWindowManager: WindowManager? = null
+        @Volatile var isListening: Boolean = false
+            private set
+        private var focusReq: AudioFocusRequest? = null
+
+        fun setListening(listening: Boolean) {
+            isListening = listening
+            activeView?.postInvalidate()
+            if (!listening) {
+                activeView?.context?.applicationContext?.let { releaseAudioFocus(it) }
+            }
+        }
+
+        fun pauseBackgroundReels(context: Context) {
+            val am = context.getSystemService(AudioManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build(),
+                    )
+                    .build()
+                focusReq = req
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            }
+        }
+
+        private fun releaseAudioFocus(context: Context) {
+            val am = context.getSystemService(AudioManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                focusReq?.let { am.abandonAudioFocusRequest(it) }
+                focusReq = null
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+        }
 
         fun showOverlay(context: Context) {
-            if (Settings.canDrawOverlays(context)) {
-                ActiveIndicator(context).show()
-            }
+            if (Settings.canDrawOverlays(context)) ActiveIndicator(context).show()
         }
 
         fun hideOverlay(context: Context) {
@@ -236,7 +323,7 @@ class ActiveIndicator(private val context: Context) {
             val wm = activeWindowManager ?: appContext.getSystemService(WindowManager::class.java)
             activeView = null
             activeWindowManager = null
-            if (bubble is JarvisOrbView) bubble.stopAnim()
+            if (bubble is JarvisCircularOrbView) bubble.stopAnim()
             runCatching { wm?.removeView(bubble) }
         }
     }
