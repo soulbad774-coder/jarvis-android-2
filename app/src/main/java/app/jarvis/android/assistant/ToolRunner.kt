@@ -1,411 +1,233 @@
-package app.jarvis.android.assistant
+package app.jarvis.android.local
 
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
-import android.content.ActivityNotFoundException
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.media.RingtoneManager
+import android.graphics.Path
+import android.graphics.Rect
+import android.net.wifi.WifiManager
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
-import app.jarvis.android.Branding
-import app.jarvis.android.BuildConfig
-import app.jarvis.android.Diag
-import app.jarvis.android.MainActivity
-import app.jarvis.android.local.ActivityLog
-import app.jarvis.android.local.LocalActions
-import app.jarvis.android.local.LocalCommand
-import app.jarvis.android.local.LocalTurn
-import app.jarvis.android.local.MediaKey
-import app.jarvis.android.local.NavRouter
-import app.jarvis.android.local.SkippedSteps
-import app.jarvis.android.local.Steps
-import app.jarvis.android.learn.Habits
-import app.jarvis.android.data.Settings as AppSettings
-import app.jarvis.android.R
+import android.view.accessibility.AccessibilityNodeInfo
 import app.jarvis.android.control.ControlService
-import app.jarvis.android.control.LockedUse
-import app.jarvis.android.live.FunctionCall
-import app.jarvis.android.live.FunctionResult
-import app.jarvis.android.tools.AppTools
-import app.jarvis.android.tools.BookingTools
-import app.jarvis.android.tools.CalendarTools
-import app.jarvis.android.tools.ClockTools
-import app.jarvis.android.tools.CommsTools
-import app.jarvis.android.tools.DeviceTools
-import app.jarvis.android.tools.InfoTools
-import app.jarvis.android.tools.MailTools
-import app.jarvis.android.tools.MediaTools
-import app.jarvis.android.tools.MemoryTools
-import app.jarvis.android.tools.NotifyTools
-import app.jarvis.android.tools.ReminderTools
-import app.jarvis.android.tools.Results
-import app.jarvis.android.tools.PowerTools
-import app.jarvis.android.tools.ScreenTools
-import app.jarvis.android.tools.StudioTools
-import app.jarvis.android.tools.SystemControlTools
-import app.jarvis.android.tools.ToolHost
-import app.jarvis.android.task.Capabilities
-import app.jarvis.android.task.DuplicateGuard
-import app.jarvis.android.task.Finish
-import app.jarvis.android.task.Risk
-import app.jarvis.android.task.TaskTracker
-import app.jarvis.android.task.TurnTrust
-import app.jarvis.android.notify.Replies
-import java.util.Collections
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
-import okhttp3.OkHttpClient
-import org.json.JSONArray
-import org.json.JSONObject
+import app.jarvis.android.ui.HoloHubBus
 
-/**
- * Runs the model's tool calls in order and answers them. Apps open only after the spoken
- * reply, one per turn; anything that sends or calls is finished by the user in that app.
- * Android blocks opening apps while JARVIS is in the background, so then a notification
- * waits for the user's tap instead.
- */
-class ToolRunner(
-    override val context: Context,
-    override val http: OkHttpClient,
-    private val scope: CoroutineScope,
-    private val answer: (List<FunctionResult>) -> Unit,
-    private val askPermission: (String) -> Unit,
-    private val onScreen: () -> Boolean,
-    private val note: (String) -> Unit,
-    private val endSoon: () -> Unit,
-) : ToolHost {
-    private val tools = (
-        CommsTools.all() + ClockTools.all() + ReminderTools.all() + MediaTools.all() + InfoTools.all() +
-            // Play build: no tool lets Gemini read or operate the screen (Play's Accessibility policy).
-            (if (BuildConfig.AI_SCREEN_CONTROL) ScreenTools.all() + BookingTools.all() else emptyList()) +
-            AppTools.all() + DeviceTools.all() + SystemControlTools.all() + NotifyTools.all() + CalendarTools.all() + MailTools.all() + MemoryTools.all() + StudioTools.all() +
-            // Screen/power actions go through Phone control, which the Play build keeps for the user's own voice only.
-            (if (BuildConfig.AI_SCREEN_CONTROL) PowerTools.all() else emptyList())
-        ).associateBy { it.name }
-
-    private val duplicates = DuplicateGuard()
-    private val trust = TurnTrust()
-    private val loops = app.jarvis.android.task.LoopGuard()
-    private val cancelled = Collections.synchronizedSet(mutableSetOf<String>())
-    private class Pending(val intent: Intent, val label: String, val then: (suspend () -> String?)?)
-
-    @Volatile private var pending: Pending? = null
-    // What the user said and which tools ran since the last turn, for [afterTurn].
-    private val heard = StringBuffer()
-    private val NAV_WORDS = 5
-    @Volatile private var offDone = false
-    @Volatile private var dictatingAt = -DICTATION_MS
-    private val used = Collections.synchronizedList(mutableListOf<SkippedSteps.Used>())
-
-    fun declarations(): JSONArray = JSONArray().apply {
-        tools.values.filter { Capabilities.of(it.name) != null }.forEach { put(it.declaration()) }
-    }
-
-    fun handle(calls: List<FunctionCall>) {
-        calls.forEach { used += SkippedSteps.Used(it.name, it.args.optString("action")) }
-        if (calls.any { it.name in DICTATION_TOOLS }) dictatingAt = android.os.SystemClock.elapsedRealtime()
-        scope.launch(Dispatchers.Default) {
-            val results = calls.map { call ->
-                // Only tools in the capability registry run; the model can't invent others.
-                val capability = Capabilities.of(call.name)
-                val tool = tools[call.name]?.takeIf { capability != null }
-                val args = call.args.toString()
-                val sensitive = capability != null && capability.risk >= Risk.High
-                val clean = trust.mayLearn
-                val response = if (tool == null) {
-                    Results.failed("unknown_tool", "There is no tool called ${call.name}.")
-                } else if (LockedUse.locked(context) && !LockedUse.allowsTool(call.name)) {
-                    Diag.i("tool: ${call.name} refused, phone locked")
-                    Results.failed("locked", LockedUse.TOOL_REFUSAL)
-                } else if (sensitive && !duplicates.allow(call.name, args)) {
-                    Diag.w("tool: ${call.name} refused as a duplicate")
-                    Results.failed("duplicate", "This exact action was just done. Tell the user; repeat only if they ask again in new words.")
-                } else if (trust.verdict(capability!!) == TurnTrust.Verdict.AskUser && !allowedAfterScreen(capability.title)) {
-                    Diag.i("tool: ${call.name} held, screen text was read this turn")
-                    Results.failed(
-                        "not_allowed",
-                        "Screen text was read this turn, so this needed the user's Allow tap and it wasn't given. " +
-                            "Ask the user in your own words whether they want it; do it only if they say so.",
-                    )
-                } else {
-                    TaskTracker.step(call.name, capability.title)
-                    try {
-                        withTimeout(if (call.name == "hand_to_user") HANDOVER_TIMEOUT_MS else TIMEOUT_MS) { tool.run(call.args, this@ToolRunner) }
-                    } catch (_: TimeoutCancellationException) {
-                        Results.failed("timeout", "That took too long. Say so and offer to try again.")
-                    } catch (e: Exception) {
-                        Diag.w("tool: ${call.name} crashed: ${e.javaClass.simpleName}")
-                        Results.failed("error", "Something went wrong on the phone. Say so plainly.")
-                    }
+/** On-device phone commands. [run] returns what to say, or null if [said] isn't one of them. */
+object QuickCommands {
+    fun run(context: Context, said: String, locked: Boolean): String? {
+        val text = said.lowercase().trim()
+        val on = Regex("\\b(on|chalu|jalao|lagao)\\b").containsMatchIn(text)
+        val off = Regex("\\b(off|band|bujhao|hatao)\\b").containsMatchIn(text)
+        val words = listOf("ten", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred")
+        val percent = Regex("\\d{1,3}").find(text)?.value?.toInt()?.coerceIn(0, 100)
+            ?: words.indexOfFirst { Regex("\\b$it\\b").containsMatchIn(text) }.takeIf { it >= 0 }?.let { (it + 1) * 10 }
+        val isCloseRecents = Regex("\\b(close|clear|dismiss)\\b.*\\b(recents?|recent apps?)\\b|\\b(close|dismiss)\\b.*\\bfrom recents\\b").containsMatchIn(text)
+        return when {
+            Regex("\\b(developer|devloper|creator|programmer|owner|founder)\\b|डेवलपर|निर्माता|ڈویلپر|بنایا|who (made|built|created|developed|designed|programmed|owns) (you|u)\\b|(kisne|किसने).*(banaya|bnaya|banai|बनाया|बनाई)|(tumhara|aapka|tera|tumhare|aapke) (maker|malik|banane wala)").containsMatchIn(text) ->
+                "My developer is Ruhullah Hussain Dar, Boss."
+            !locked && ("hologram hub" in text || "hologram project" in text) -> {
+                HoloHubBus.openHub()
+                "Opening Hologram Project Hub, Boss."
+            }
+            !locked && Regex("\\b(x-?ray mode|wireframe mode|blueprint mode|rear view|front view|side view|rotate.*360|slow down.*rotation|automatic scanning|save.*hologram|import.*gallery)\\b").containsMatchIn(text) -> {
+                HoloHubBus.send(text)
+                "Updating hologram view, Boss."
+            }
+            Regex("\\block (the |my )?phone\\b|\\bphone lock\\b").containsMatchIn(text) -> {
+                val done = app.jarvis.android.control.ControlService.instance
+                    ?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) == true
+                if (done) "Locking, Boss." else "Turn on phone control first, Boss."
+            }
+            "screen off" in text -> {
+                val done = app.jarvis.android.control.ControlService.instance
+                    ?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) == true
+                if (done) "Screen off, Boss." else "Turn on phone control first, Boss."
+            }
+            "screen on" in text -> {
+                @Suppress("DEPRECATION")
+                context.getSystemService(android.os.PowerManager::class.java)
+                    .newWakeLock(android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP, "jarvis:screen")
+                    .acquire(10_000L)
+                "Screen on, Boss."
+            }
+            !locked && Regex("\\b(switch off (the |my )?phone|phone switch off|power off|restart phone)\\b").containsMatchIn(text) -> {
+                val done = app.jarvis.android.control.ControlService.instance
+                    ?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_POWER_DIALOG) == true
+                if (done) "Power menu is open. Tap your choice, Boss." else "Turn on phone control first, Boss."
+            }
+            "torch" in text && (on || off) -> torch(context, on && !off)
+            "volume" in text && percent != null -> {
+                val audio = context.getSystemService(AudioManager::class.java)
+                val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                audio.setStreamVolume(AudioManager.STREAM_MUSIC, max * percent / 100, 0)
+                "Volume $percent percent, Boss."
+            }
+            Regex("\\b(wi-?fi|wlan|hot ?spot|mobile hotspot|personal hotspot)\\b").containsMatchIn(text) && (on || off) ->
+                connectivity(context, text, on && !off)
+            isCloseRecents -> {
+                if (locked) return null
+                closeRecents(context, text)
+            }
+            "find my phone" in text || "kahan ho" in text -> find(context)
+            locked -> null
+            "brightness" in text && percent != null -> brightness(context, percent)
+            "brightness" in text && Regex("\\b(full|max|maximum|low|min|minimum|up|increase|higher|down|decrease|lower)\\b").containsMatchIn(text) -> {
+                val current = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) * 100 / 255
+                val target = when {
+                    Regex("\\b(full|max|maximum)\\b").containsMatchIn(text) -> 100
+                    Regex("\\b(low|min|minimum)\\b").containsMatchIn(text) -> 1
+                    Regex("\\b(up|increase|higher)\\b").containsMatchIn(text) -> (current + 10).coerceAtMost(100)
+                    else -> (current - 10).coerceAtLeast(1)
                 }
-                Diag.i("tool: ${call.name} -> ${response.optString("status")} ${response.optString("code")}".trim())
-                if (tool != null) coach(call.name, args, response)
-                if (tool != null) trust.after(call.name)
-                val status = response.optString("status")
-                if (status == "done" && clean) learnFrom(call)
-                if (sensitive && status != "done" && status != "needs_user_tap") duplicates.forget(call.name, args)
-                if (tool != null && response.optString("code") != "duplicate") {
-                    val handover = capability?.handover.orEmpty().takeIf { status == "done" || status == "needs_user_tap" }.orEmpty()
-                    TaskTracker.result(call.name, status, handover)
-                }
-                val outcome = if (capability?.finish == Finish.User && status == "done") "Opened; you finish it." else ActivityLog.statusLabel(status)
-                ActivityLog.add(ActivityLog.Entry(capability?.title ?: ActivityLog.toolLabel(call.name), outcome, local = false))
-                FunctionResult(call.id, call.name, response)
+                brightness(context, target)
             }
-            answer(results.filterNot { it.id in cancelled })
-        }
-    }
-
-    /** Adds a short note to the result when the run is going in circles or a failure has a known way out. */
-    private fun coach(tool: String, args: String, response: JSONObject) {
-        val failed = response.optString("status") == "failed"
-        val advice = loops.observe(tool, args, response.optString("message").hashCode(), failed)
-            ?: if (failed) app.jarvis.android.task.Recovery.hint(response.optString("code")) else null
-        if (advice != null) {
-            Diag.i("tool: coach note on $tool")
-            response.put("coach", advice)
-        }
-    }
-
-    fun cancel(ids: List<String>) {
-        cancelled += ids
-    }
-
-    /** The user spoke or typed: their words lead again ([TurnTrust]) and may answer a reply read-back. */
-    fun userSpoke(text: String = "") {
-        trust.userSpoke()
-        if (text.isNotBlank()) loops.reset()
-        Replies.heard(text)
-        CommsTools.userSpoke(text)
-        MailTools.userSpoke(text)
-        heard.append(text)
-        if (text.isNotBlank()) Habits.get(context).stopExpecting()
-        offCommand(heard.toString())
-        phoneCommand(heard.toString())
-    }
-
-    /** Numbers and taps have no Gemini tool: said in a chat, the chat ends and the phone does them. */
-    private fun phoneCommand(said: String) {
-        if (offDone || android.os.SystemClock.elapsedRealtime() - dictatingAt < DICTATION_MS) return
-        val words = said.trim().split(Regex("\\s+"))
-        val numbersOn = app.jarvis.android.control.ControlService.instance?.numbers?.showing == true
-        val tail = (1..minOf(4, words.size)).map { words.takeLast(it).joinToString(" ") }.firstOrNull { t ->
-            when (NavRouter.match(t)) {
-                LocalCommand.ShowNumbers, LocalCommand.HideNumbers, LocalCommand.ShowGrid -> true
-                is LocalCommand.TapNumber -> numbersOn
-                else -> false
+            ("do not disturb" in text || "dnd" in text) && (on || off) -> quiet(context, on && !off)
+            "sone ja raha" in text || "good night mode" in text -> {
+                quiet(context, true) + " " + brightness(context, 10)
             }
-        } ?: return
-        offDone = true
-        android.os.Handler(android.os.Looper.getMainLooper()).post {
-            Diag.i("tool: phone command in a Gemini chat, handing back to the phone")
-            app.jarvis.android.assistant.VoiceSession.get(context).stop("phone command")
-            LocalTurn.get(context).takeOver(tail)
-        }
-    }
-
-    /** "Turn off Jarvis" or "microphone off" said inside a Gemini chat works as it does on the phone. */
-    private fun offCommand(said: String) {
-        // While a message is being written, "Jarvis band karo" may be its words, not a command.
-        if (offDone || android.os.SystemClock.elapsedRealtime() - dictatingAt < DICTATION_MS) return
-        val words = app.jarvis.android.local.HindiWords.latin(said).lowercase().replace(Regex("[^a-z ]"), " ").trim().split(Regex("\\s+"))
-        val endings = (1..minOf(5, words.size)).map { words.takeLast(it).joinToString(" ") }
-        val command = when {
-            NavRouter.endsWithTurnOff(said) -> LocalCommand.TurnOff
-            endings.any { NavRouter.match(it) == LocalCommand.HandsFreeOff } -> LocalCommand.HandsFreeOff
-            // A plain "stop" ends the chat only (Gemini often mishears "Jarvis": "John Wick ban karo").
-            endings.any { it in CHAT_STOPS } -> {
-                offDone = true
-                Diag.i("tool: chat ended by the user")
-                return android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    app.jarvis.android.assistant.VoiceSession.get(context).stop("user said stop")
-                    LocalTurn.get(context).speak("Okay.")
-                }.let { }
-            }
-            else -> return
-        }
-        offDone = true
-        android.os.Handler(android.os.Looper.getMainLooper()).post {
-            LocalTurn.get(context).speak(LocalActions(context).run(command).reply)
-        }
-    }
-
-    /**
-     * Gemini's turn ended: a simple phone action the user asked for alongside other requests,
-     * which Gemini didn't touch, is done on the phone now and Gemini is told ([SkippedSteps]).
-     */
-    fun afterTurn() {
-        Habits.get(context).stopExpecting() // only the first request's own tools teach its words
-        val missed = SkippedSteps.find(heard.toString(), used.toList())
-        // Built-in navigation (scroll, back, home; English or Hindi) said alone, which Gemini didn't
-        // act on: the phone does it, so these never depend on Gemini understanding the words.
-        val nav = heard.toString().trim().takeIf { used.isEmpty() && !offDone && it.split(Regex("\\s+")).size <= NAV_WORDS }
-            ?.takeIf { NavRouter.match(it).let { c -> c is LocalCommand.Scroll || c == LocalCommand.Back || c == LocalCommand.Home } }
-        // Numbers and names only: the plan's outline and the tools used, never the words.
-        if (heard.isNotEmpty()) Diag.i("tool: turn check (${Steps.shape(heard.toString())}; tools ${used.joinToString { it.tool }.ifEmpty { "none" }})")
-        heard.setLength(0)
-        used.clear()
-        offDone = false
-        if (nav != null) {
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                Diag.i("tool: navigation in a Gemini chat, handing back to the phone")
-                app.jarvis.android.assistant.VoiceSession.get(context).stop("phone command")
-                LocalTurn.get(context).takeOver(nav)
-            }
-            return
-        }
-        if (missed.isEmpty()) return
-        Diag.i("tool: Gemini skipped ${missed.size} phone step(s); the phone did them")
-        val actions = LocalActions(context)
-        android.os.Handler(android.os.Looper.getMainLooper()).post {
-            val done = missed.filter { runCatching { !actions.run(it).reply.startsWith("Sorry") }.getOrDefault(false) }
-            if (done.isNotEmpty()) {
-                note("The user also asked for this and the phone has now done it: ${done.joinToString(" and ") { SkippedSteps.describe(it) }}. Tell them in one short sentence.")
-            }
-        }
-    }
-
-    /** JARVIS's own Allow card, which only a finger can press. No card (control off): not allowed. */
-    private suspend fun allowedAfterScreen(title: String): Boolean {
-        val overlay = ControlService.instance?.overlay?.takeUnless { it.stopped } ?: return false
-        return overlay.confirm("$title (asked after reading the screen)")
-    }
-
-    /** Opens the app a tool queued, once the reply has been spoken. */
-    fun openPending() {
-        val open = pending ?: return
-        pending = null
-        if (!canOpenApps()) {
-            offerTap(open.intent, open.label)
-            return
-        }
-        Diag.i("tool: opening ${open.label}")
-        if (start(open.intent)) open.then?.let { after -> scope.launch { after()?.let(note) } }
-    }
-
-    /** A phone command Gemini carried out: counts as use, and teaches the words that led to it. */
-    private fun learnFrom(call: FunctionCall) {
-        if (!AppSettings(context).learning) return
-        val command = when (call.name) {
-            "device_control" -> DeviceTools.command(call.args.optString("action"), call.args.optInt("percent", -1))
-            "open_app" -> call.args.optString("name").trim().lowercase().takeIf { it.isNotEmpty() }?.let { LocalCommand.OpenApp(it) }
-            "media_control" -> MediaKey.entries.firstOrNull { it.name.equals(call.args.optString("action"), ignoreCase = true) }?.let { LocalCommand.Media(it) }
             else -> null
-        } ?: return
-        val habits = Habits.get(context)
-        habits.learn(command)
-        habits.record(command, java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY))
-    }
-
-    fun reset() {
-        pending = null
-        cancelled.clear()
-        trust.userSpoke()
-        loops.reset()
-    }
-
-    override fun openApp(intent: Intent, label: String, done: String, then: (suspend () -> String?)?): JSONObject {
-        if (pending != null) {
-            return Results.failed(
-                "one_app_per_turn",
-                "Another app is already opening this turn. Tell the user to ask for this one after.",
-            )
         }
-        if (!canOpenApps()) return offerTap(intent, label)
-        pending = Pending(intent, label, then)
-        return Results.done(done)
     }
 
-    override fun endSessionSoon() = endSoon()
-
-    override fun startNow(intent: Intent, label: String, done: String): JSONObject = when {
-        !canOpenApps() -> offerTap(intent, label)
-        start(intent) -> Results.done(done)
-        else -> Results.failed("no_app", "The phone's $label app didn't accept it.")
-    }
-
-    override fun hasPermission(permission: String): Boolean =
-        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
-
-    override fun requestPermission(permission: String) {
-        askPermission(permission)
-        // Android shows the prompt only on JARVIS's own screen; from the orb or the wake word, bring it up.
-        if (!onScreen()) start(Intent(context, MainActivity::class.java))
-    }
-
-    // Android lets apps with a running Accessibility service open other apps from the background.
-    private fun canOpenApps() = onScreen() || ControlService.instance != null || Settings.canDrawOverlays(context)
-
-    /** A heads-up notification that opens [intent] when tapped (Android allows that). */
-    private fun offerTap(intent: Intent, label: String): JSONObject {
-        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
-            Diag.w("tool: can't open $label from the background, notifications off")
-            return Results.failed(
-                "background",
-                "Android doesn't let ${Branding.ASSISTANT_NAME} open $label from the background. Ask the user to open ${Branding.ASSISTANT_NAME} and repeat.",
-            )
+    private fun torch(context: Context, on: Boolean): String = runCatching {
+        val cameras = context.getSystemService(CameraManager::class.java)
+        val id = cameras.cameraIdList.first {
+            cameras.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
         }
-        val manager = context.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(TAP_CHANNEL, "Open apps", NotificationManager.IMPORTANCE_HIGH))
-        val tap = PendingIntent.getActivity(
-            context,
-            TAP_ID,
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        val notification = NotificationCompat.Builder(context, TAP_CHANNEL)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Open $label")
-            .setContentText("Tap to finish what you asked.")
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setContentIntent(tap)
-            .setAutoCancel(true)
-            .setTimeoutAfter(TAP_TIMEOUT_MS)
-            .build()
-        manager.notify(TAP_ID, notification)
-        Diag.i("tool: $label waits for a tap (background)")
-        return Results.needsTap(label)
+        cameras.setTorchMode(id, on)
+        if (on) "Torch on, Boss." else "Torch off, Boss."
+    }.getOrDefault("I couldn't use the torch, Boss.")
+
+    private fun brightness(context: Context, percent: Int): String {
+        if (!Settings.System.canWrite(context)) {
+            open(context, Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}")))
+            return "Allow me to change settings, then ask again, Boss."
+        }
+        val resolver = context.contentResolver
+        Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, 0)
+        Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS, (percent * 255 / 100).coerceAtLeast(1))
+        return "Brightness $percent percent, Boss."
     }
 
-    private fun start(intent: Intent): Boolean = try {
-        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        true
-    } catch (_: ActivityNotFoundException) {
-        Diag.w("tool: no app for ${intent.action}")
-        false
-    } catch (_: SecurityException) {
-        Diag.w("tool: not allowed to open ${intent.action}")
-        false
-    }
-
-    companion object {
-        /** Tools that take the user's words as content (a message, typed text). */
-        private val DICTATION_TOOLS = setOf("reply_prepare", "reply_send", "whatsapp_send", "sms_send", "email_compose", "ui_type")
-        private const val DICTATION_MS = 60_000L
-        private val CHAT_STOPS = setOf("band karo", "ban karo", "bandh karo", "band kar do", "bas", "bas karo", "stop", "stop it", "bye", "that s all", "thats all", "goodbye")
-
-        /** What the model is told after the user answered a permission request. */
-        fun permissionNote(permission: String, granted: Boolean): String {
-            val what = permission.substringAfterLast('.').replace('_', ' ').lowercase()
-            Diag.i("permission: $what ${if (granted) "allowed" else "denied"}")
-            return if (granted) {
-                "The user allowed $what. Continue the request that needed it."
-            } else {
-                "The user did not allow $what. Say that this request can't be done without it."
+    private fun connectivity(context: Context, text: String, turnOn: Boolean): String {
+        val isWifi = Regex("\\b(wi-?fi|wlan)\\b").containsMatchIn(text)
+        val label = if (isWifi) "Wi-Fi" else "Hotspot"
+        val service = ControlService.instance
+        if (service == null) return "Turn on phone control first to change $label, Boss."
+        if (isWifi && android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
+            @Suppress("DEPRECATION")
+            val wifi = context.getSystemService(WifiManager::class.java)
+            @Suppress("DEPRECATION")
+            if (wifi?.isWifiEnabled == turnOn) return "$label is already ${if (turnOn) "on" else "off"}, Boss."
+            @Suppress("DEPRECATION")
+            if (wifi?.setWifiEnabled(turnOn) == true) return "Turning $label ${if (turnOn) "on" else "off"}, Boss."
+        }
+        if (!service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)) {
+            return "Couldn't open Quick Settings to change $label, Boss."
+        }
+        Handler(Looper.getMainLooper()).postDelayed({
+            val names = if (isWifi) listOf("Wi-Fi", "Wi‑Fi", "WLAN") else listOf("Hotspot", "Mobile Hotspot", "Personal hotspot")
+            val tile = findNode(service, names)
+            @Suppress("DEPRECATION")
+            val wifiEnabled = if (isWifi) context.getSystemService(WifiManager::class.java)?.isWifiEnabled else null
+            val state = wifiEnabled ?: tile?.let(::toggleState)
+            if (tile != null && state != null && state != turnOn) {
+                clickNode(tile)
             }
-        }
+            Handler(Looper.getMainLooper()).postDelayed({
+                service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+            }, 350)
+        }, 500)
+        return "Changing $label ${if (turnOn) "on" else "off"}, Boss."
+    }
 
-        private const val TIMEOUT_MS = 45_000L // covers waiting for the user's Allow
-        private const val HANDOVER_TIMEOUT_MS = 160_000L // the user's turn on a payment or login screen
-        private const val TAP_CHANNEL = "open_apps"
-        private const val TAP_ID = 2
-        private const val TAP_TIMEOUT_MS = 2 * 60_000L
+    private fun closeRecents(context: Context, text: String): String {
+        val service = ControlService.instance ?: return "Turn on phone control first to close recent apps, Boss."
+        if (!service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)) return "Couldn't open Recents, Boss."
+        val all = Regex("\\b(all|everything|sab|sabhi)\\b").containsMatchIn(text) || Regex("\\b(close|clear|dismiss)\\s+(the\\s+|my\\s+)?recents?\\b").containsMatchIn(text)
+        val target = if (all) "" else text
+            .replace(Regex("\\b(close|dismiss|remove|the|my|app|from|recent|recents)\\b", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\s+"), " ").trim()
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (all) {
+                findNode(service, listOf("Close all", "Clear all", "Dismiss all"))?.let { clickNode(it) }
+            } else if (target.isNotBlank()) {
+                val node = findNode(service, listOf(target))
+                if (node != null) {
+                    val bounds = Rect().also(node::getBoundsInScreen)
+                    val metrics = service.resources.displayMetrics
+                    val x = bounds.centerX().toFloat().coerceIn(1f, (metrics.widthPixels - 1).toFloat())
+                    val path = Path().apply {
+                        moveTo(x, metrics.heightPixels * 0.65f)
+                        lineTo(x, metrics.heightPixels * 0.12f)
+                    }
+                    service.dispatchGesture(
+                        GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 220)).build(),
+                        null,
+                        null,
+                    )
+                }
+            }
+        }, 500)
+        return if (all) "Closing recent apps, Boss." else "Closing $target from Recents, Boss."
+    }
+
+    private fun findNode(service: ControlService, labels: List<String>): AccessibilityNodeInfo? {
+        val queue = ArrayDeque(service.windows.mapNotNull { it.root })
+        while (queue.isNotEmpty()) {
+            val node = queue.removeFirst()
+            val text = "${node.text ?: ""} ${node.contentDescription ?: ""}".trim()
+            if (text.isNotEmpty() && labels.any { text.contains(it, ignoreCase = true) }) return node
+            for (index in 0 until node.childCount) node.getChild(index)?.let(queue::addLast)
+        }
+        return null
+    }
+
+    private fun toggleState(node: AccessibilityNodeInfo): Boolean? {
+        val text = "${node.text ?: ""} ${node.contentDescription ?: ""}"
+        return when {
+            node.isCheckable -> node.isChecked
+            Regex("\\b(on|enabled|connected)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> true
+            Regex("\\b(off|disabled|disconnected)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> false
+            else -> null
+        }
+    }
+
+    private fun clickNode(node: AccessibilityNodeInfo): Boolean {
+        var target: AccessibilityNodeInfo? = node
+        while (target != null && !target.isClickable) target = target.parent
+        return target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+    }
+
+    private fun quiet(context: Context, on: Boolean): String {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (!manager.isNotificationPolicyAccessGranted) {
+            open(context, Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+            return "Give me Do Not Disturb access, then ask again, Boss."
+        }
+        manager.setInterruptionFilter(
+            if (on) NotificationManager.INTERRUPTION_FILTER_PRIORITY else NotificationManager.INTERRUPTION_FILTER_ALL,
+        )
+        return if (on) "Do not disturb on, Boss." else "Do not disturb off, Boss."
+    }
+
+    private fun find(context: Context): String {
+        val tone = RingtoneManager.getRingtone(context, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
+            ?: return "I'm here, Boss."
+        tone.play()
+        Handler(Looper.getMainLooper()).postDelayed({ tone.stop() }, 15_000)
+        return "Here I am, Boss."
+    }
+
+    private fun open(context: Context, intent: Intent) {
+        runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
 }
