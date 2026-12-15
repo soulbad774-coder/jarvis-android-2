@@ -4,10 +4,13 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.telephony.SmsManager
 import app.jarvis.android.Diag
 import app.jarvis.android.control.LockedUse
 import app.jarvis.android.data.Settings
 import app.jarvis.android.notify.Replies
+import app.jarvis.android.notify.VoiceConsent
 import android.telephony.PhoneNumberUtils
 import android.telephony.TelephonyManager
 import org.json.JSONObject
@@ -19,6 +22,8 @@ import java.util.Locale
  */
 object CommsTools {
     fun all(): List<PhoneTool> = listOf(CallContact, WhatsAppSend, SmsSend)
+
+    fun userSpoke(text: String) = SmsConsent.heard(text)
 
     private val who = arrayOf(
         Schema.string("name", "Contact name as the user said it. Leave empty if they gave a number."),
@@ -132,29 +137,83 @@ object CommsTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Opens the Messages app with an SMS typed in, then asks the user before sending hands-free.",
+            "Reads the exact SMS and recipient back, then sends directly only after the user clearly confirms.",
             *who,
             Schema.string("message", "The message, in the user's words and language.", required = true),
+            Schema.boolean("confirmed", "True only after the user answers yes/haan to the exact read-back."),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
             val message = args.text("message")
             if (message.isEmpty()) return Results.failed("no_message", "Ask what the message should say.")
-            handsFree(args, SMS_APPS)?.let { return it }
             val to = when (val r = Recipients.resolve(args, host, "message")) {
                 is Recipients.Result.Found -> r
                 is Recipients.Result.Answer -> return r.json
             }
-            val intent = Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", to.number, null))
-                .putExtra("sms_body", message)
-            return host.openApp(
-                intent,
-                "Messages",
-                "Messages will open with the SMS to ${to.name} typed in. Ask the user in their language " +
-                    "'Message likh diya hai, send karun kya?' and wait. Once they say yes/haan, use ui_read and " +
-                    "ui_click with voice_confirmed=true to tap the Send button hands-free.",
-            )
+            if (!args.optBoolean("confirmed", false)) {
+                val readBack = SmsConsent.prepare(to.number, message, to.name, System.currentTimeMillis())
+                return Results.failed("awaiting_confirmation", "Say exactly: $readBack Then wait for the user's answer. Call sms_send again with confirmed=true only after a clear yes/haan.")
+            }
+            if (!SmsConsent.confirm(to.number, message, System.currentTimeMillis(), consume = false)) {
+                return Results.failed("confirm_first", "No SMS was sent. Read back the exact message and recipient, then wait for a clear yes/haan.")
+            }
+            if (!host.hasPermission(Manifest.permission.SEND_SMS)) {
+                host.requestPermission(Manifest.permission.SEND_SMS)
+                return Results.needsPermission("Send SMS")
+            }
+            if (!SmsConsent.confirm(to.number, message, System.currentTimeMillis(), consume = true)) {
+                return Results.failed("confirm_first", "No SMS was sent. Read back the exact message and recipient, then wait for a clear yes/haan.")
+            }
+            return runCatching {
+                val sms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    host.context.getSystemService(SmsManager::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    SmsManager.getDefault()
+                } ?: return Results.failed("sms_unavailable", "SMS service is unavailable on this phone.")
+                val parts = sms.divideMessage(message)
+                if (parts.size == 1) sms.sendTextMessage(to.number, null, message, null, null)
+                else sms.sendMultipartTextMessage(to.number, null, parts, null, null)
+                Results.done("SMS sent to ${to.name}.")
+            }.getOrElse {
+                Diag.w("sms: send failed (${it.javaClass.simpleName})")
+                Results.failed("sms_failed", "The SMS couldn't be sent. Say so plainly; don't claim it was sent.")
+            }
         }
+    }
+
+    private object SmsConsent {
+        private data class Pending(val number: String, val message: String, val readBack: String, val at: Long)
+        @Volatile private var pending: Pending? = null
+        private val heard = StringBuilder()
+
+        @Synchronized
+        fun prepare(number: String, message: String, name: String, now: Long): String {
+            val line = "Boss, kya main '$message' $name ko send karu?"
+            pending = Pending(number, message, line, now)
+            heard.setLength(0)
+            return line
+        }
+
+        @Synchronized
+        fun heard(text: String) {
+            if (pending != null && text.isNotBlank()) heard.append(' ').append(text)
+        }
+
+        @Synchronized
+        fun confirm(number: String, message: String, now: Long, consume: Boolean): Boolean {
+            val waiting = pending ?: return false
+            val response = heard.toString()
+            val valid = waiting.number == number && waiting.message == message &&
+                now - waiting.at <= CONSENT_MS && VoiceConsent.confirms(response, "", waiting.readBack)
+            if (consume) {
+                pending = null
+                heard.setLength(0)
+            }
+            return valid
+        }
+
+        private const val CONSENT_MS = 2 * 60_000L
     }
 
     private fun internationalDigits(context: Context, number: String): String? {
@@ -178,7 +237,6 @@ private fun handsFree(args: JSONObject, packages: Set<String>): JSONObject? {
 }
 
 private val WHATSAPP = setOf("com.whatsapp", "com.whatsapp.w4b")
-private val SMS_APPS = setOf("com.google.android.apps.messaging", "com.samsung.android.messaging")
 
 object Recipients {
     sealed interface Result {

@@ -8,6 +8,7 @@ import app.jarvis.android.audio.MicRecorder
 import app.jarvis.android.audio.TalkOver
 import app.jarvis.android.audio.MusicPause
 import app.jarvis.android.control.ControlService
+import app.jarvis.android.control.ActiveIndicator
 import app.jarvis.android.audio.Speaker
 import app.jarvis.android.audio.VOICE_LEVEL
 import app.jarvis.android.audio.headphonesConnected
@@ -176,6 +177,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         // One Gemini conversation in which the user was heard counts as one task (opt-in usage counts).
         if (wanted && lastActivity > startedAt) UsageStats.geminiDone(app, reason, SystemClock.elapsedRealtime() - startedAt)
         wanted = false
+        ActiveIndicator.setListening(false)
         VoiceService.stop(app)
         musicPause.resume()
         tools.reset()

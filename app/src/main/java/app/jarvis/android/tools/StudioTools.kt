@@ -34,7 +34,8 @@ object StudioTools {
         override fun declaration() = Schema.function(
             name,
             "Searches the web itself and returns a short answer with the pages it used, without opening a browser. " +
-                "Use for news, prices, scores, facts, comparisons and anything recent. Say the answer and name the sources.",
+                "Use for live news, current weather, place/location questions, prices, scores, facts and anything recent. " +
+                "It searches and answers inside JARVIS without opening a browser; say the answer and name the sources.",
             Schema.string("query", "What to find out, as a full question.", required = true),
         )
 

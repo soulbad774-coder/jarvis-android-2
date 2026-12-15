@@ -9,6 +9,7 @@ import app.jarvis.android.assistant.VoiceService
 import app.jarvis.android.assistant.VoiceSession
 import app.jarvis.android.audio.MusicPause
 import app.jarvis.android.control.ControlService
+import app.jarvis.android.control.ActiveIndicator
 import app.jarvis.android.control.ControlSession
 import app.jarvis.android.control.LockedUse
 import app.jarvis.android.data.Network
@@ -130,6 +131,10 @@ class LocalTurn private constructor(private val context: Context) {
         voice.notice(text)
     }
 
+    fun answerIncomingMessage(text: String) {
+        if (active) reply(LocalResult(text, followUp = true))
+    }
+
     /**
      * Opens listening again for the next command, with a fresh interval. Not after a typed request
      * or an ending command, not on a locked phone, and not while a video plays again (its speech
@@ -181,6 +186,7 @@ class LocalTurn private constructor(private val context: Context) {
             heardAt = SystemClock.elapsedRealtime()
             main.removeCallbacks(expire)
             window.heard()
+            if (texts.firstOrNull()?.let { app.jarvis.android.notify.MessageWatch.answerReadPrompt(context, it) } == true) return
             handle(texts)
         }
 
@@ -365,6 +371,7 @@ class LocalTurn private constructor(private val context: Context) {
         listener.close()
         ControlService.instance?.overlay?.showListening(false)
         active = false
+        ActiveIndicator.setListening(false)
         _phase.value = LocalPhase.Idle
         musicPause.resume()
         VoiceService.stop(context)

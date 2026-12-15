@@ -46,6 +46,7 @@ import app.jarvis.android.tools.Results
 import app.jarvis.android.tools.PowerTools
 import app.jarvis.android.tools.ScreenTools
 import app.jarvis.android.tools.StudioTools
+import app.jarvis.android.tools.SystemControlTools
 import app.jarvis.android.tools.ToolHost
 import app.jarvis.android.task.Capabilities
 import app.jarvis.android.task.DuplicateGuard
@@ -84,7 +85,7 @@ class ToolRunner(
         CommsTools.all() + ClockTools.all() + ReminderTools.all() + MediaTools.all() + InfoTools.all() +
             // Play build: no tool lets Gemini read or operate the screen (Play's Accessibility policy).
             (if (BuildConfig.AI_SCREEN_CONTROL) ScreenTools.all() + BookingTools.all() else emptyList()) +
-            AppTools.all() + DeviceTools.all() + NotifyTools.all() + CalendarTools.all() + MailTools.all() + MemoryTools.all() + StudioTools.all() +
+            AppTools.all() + DeviceTools.all() + SystemControlTools.all() + NotifyTools.all() + CalendarTools.all() + MailTools.all() + MemoryTools.all() + StudioTools.all() +
             // Screen/power actions go through Phone control, which the Play build keeps for the user's own voice only.
             (if (BuildConfig.AI_SCREEN_CONTROL) PowerTools.all() else emptyList())
         ).associateBy { it.name }
@@ -182,6 +183,8 @@ class ToolRunner(
         trust.userSpoke()
         if (text.isNotBlank()) loops.reset()
         Replies.heard(text)
+        CommsTools.userSpoke(text)
+        MailTools.userSpoke(text)
         heard.append(text)
         if (text.isNotBlank()) Habits.get(context).stopExpecting()
         offCommand(heard.toString())

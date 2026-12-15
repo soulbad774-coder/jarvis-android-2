@@ -4,7 +4,6 @@ import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
@@ -26,7 +25,6 @@ import android.view.View
 import android.view.WindowManager
 import android.view.animation.LinearInterpolator
 import app.jarvis.android.Diag
-import app.jarvis.android.MainActivity
 import app.jarvis.android.assistant.VoiceSession
 import app.jarvis.android.local.LocalTurn
 import kotlin.math.cos
@@ -126,10 +124,7 @@ class ActiveIndicator(private val context: Context) {
     private fun triggerBackgroundListen() {
         val micOk = appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (!micOk) {
-            val intent = Intent(appContext, MainActivity::class.java)
-                .setAction(Intent.ACTION_ASSIST)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-            runCatching { appContext.startActivity(intent) }
+            Diag.w("orb: microphone permission is not granted")
             return
         }
         // Pause/duck Instagram Reels or YouTube audio so mic hears user clearly
@@ -252,7 +247,7 @@ class ActiveIndicator(private val context: Context) {
                 gradMatrix.setRotate(phase * 2f, cx, cy)
                 sweep.setLocalMatrix(gradMatrix)
                 statusPaint.shader = sweep
-                canvas.drawArc(statusRect, phase * 2f, 290f, false, statusPaint)
+                canvas.drawArc(statusRect, phase * 2f, 360f, false, statusPaint)
                 statusPaint.shader = null
             }
         }
@@ -271,16 +266,19 @@ class ActiveIndicator(private val context: Context) {
         @Volatile var isListening: Boolean = false
             private set
         private var focusReq: AudioFocusRequest? = null
+        private var focusContext: Context? = null
+        private val legacyFocusListener = AudioManager.OnAudioFocusChangeListener { }
 
         fun setListening(listening: Boolean) {
             isListening = listening
             activeView?.postInvalidate()
             if (!listening) {
-                activeView?.context?.applicationContext?.let { releaseAudioFocus(it) }
+                focusContext?.let(::releaseAudioFocus)
             }
         }
 
         fun pauseBackgroundReels(context: Context) {
+            focusContext = context.applicationContext
             val am = context.getSystemService(AudioManager::class.java) ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
@@ -295,7 +293,7 @@ class ActiveIndicator(private val context: Context) {
                 am.requestAudioFocus(req)
             } else {
                 @Suppress("DEPRECATION")
-                am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                am.requestAudioFocus(legacyFocusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             }
         }
 
@@ -306,8 +304,9 @@ class ActiveIndicator(private val context: Context) {
                 focusReq = null
             } else {
                 @Suppress("DEPRECATION")
-                am.abandonAudioFocus(null)
+                am.abandonAudioFocus(legacyFocusListener)
             }
+            focusContext = null
         }
 
         fun showOverlay(context: Context) {
