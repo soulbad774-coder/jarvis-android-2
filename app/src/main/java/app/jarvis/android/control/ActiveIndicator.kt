@@ -11,8 +11,10 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.provider.Settings
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -30,7 +32,6 @@ import kotlin.math.sin
  */
 class ActiveIndicator(private val context: Context) {
     private val appContext = context.applicationContext
-    private val windows = appContext.getSystemService(WindowManager::class.java)
 
     fun show() = showBubble(context)
 
@@ -42,16 +43,29 @@ class ActiveIndicator(private val context: Context) {
         val isAccessibility = host is ControlService
         if (!canOverlay && !isAccessibility) return
 
-        val density = appContext.resources.displayMetrics.density
-        val size = (58 * density).toInt()
-        val slop = (8 * density)
-        val bubble = JarvisOrbView(appContext)
-
         val windowType = when {
             isAccessibility && !canOverlay -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             else -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
         }
+
+        val winContext = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && windowType == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY) {
+            val dm = appContext.getSystemService(DisplayManager::class.java)
+            val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+            if (display != null) {
+                appContext.createDisplayContext(display).createWindowContext(windowType, null)
+            } else {
+                host
+            }
+        } else {
+            host
+        }
+        val windows = winContext.getSystemService(WindowManager::class.java) ?: return
+
+        val density = appContext.resources.displayMetrics.density
+        val size = (58 * density).toInt()
+        val slop = (8 * density)
+        val bubble = JarvisOrbView(winContext)
 
         val lp = WindowManager.LayoutParams(
             size,
@@ -100,14 +114,16 @@ class ActiveIndicator(private val context: Context) {
         bubble.setOnTouchListener(touchListener)
 
         runCatching { windows.addView(bubble, lp) }
-            .onSuccess { activeView = bubble }
+            .onSuccess {
+                activeView = bubble
+                activeWindowManager = windows
+            }
             .onFailure {
                 bubble.stopAnim()
-                Diag.w("session: bubble failed (${it.javaClass.simpleName})")
+                Diag.w("session: bubble failed (${it.javaClass.simpleName}: ${it.message})")
             }
     }
 
-    /** Starts listening directly in the background without bringing MainActivity to front. */
     private fun startListening() {
         val micOk = appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (!micOk) {
@@ -128,7 +144,7 @@ class ActiveIndicator(private val context: Context) {
         private val rectInner = RectF()
 
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(215, 6, 22, 34)
+            color = Color.argb(220, 6, 22, 34)
             style = Paint.Style.FILL
         }
         private val outerArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -137,7 +153,7 @@ class ActiveIndicator(private val context: Context) {
             strokeCap = Paint.Cap.ROUND
         }
         private val innerArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(210, 132, 255, 255)
+            color = Color.argb(215, 132, 255, 255)
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
         }
@@ -203,10 +219,11 @@ class ActiveIndicator(private val context: Context) {
 
     companion object {
         @Volatile private var activeView: View? = null
+        @Volatile private var activeWindowManager: WindowManager? = null
 
         fun showOverlay(context: Context) {
             if (Settings.canDrawOverlays(context)) {
-                ActiveIndicator(context.applicationContext).show()
+                ActiveIndicator(context).show()
             }
         }
 
@@ -216,9 +233,11 @@ class ActiveIndicator(private val context: Context) {
 
         private fun hideBubble(appContext: Context) {
             val bubble = activeView ?: return
+            val wm = activeWindowManager ?: appContext.getSystemService(WindowManager::class.java)
             activeView = null
+            activeWindowManager = null
             if (bubble is JarvisOrbView) bubble.stopAnim()
-            runCatching { appContext.getSystemService(WindowManager::class.java).removeView(bubble) }
+            runCatching { wm?.removeView(bubble) }
         }
     }
 }
