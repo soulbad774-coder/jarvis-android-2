@@ -1,5 +1,8 @@
 package app.jarvis.android.ui
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,10 +32,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.jarvis.android.assistant.AssistantViewModel
 import app.jarvis.android.assistant.UiState
+import app.jarvis.android.control.ActiveIndicator
 import app.jarvis.android.local.ActivityLog
 import app.jarvis.android.local.LocalPhase
 import app.jarvis.android.task.Task
@@ -46,6 +52,7 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 
 @Composable
 fun JarvisApp(assistant: AssistantViewModel) {
+    val context = LocalContext.current
     val state by assistant.state.collectAsStateWithLifecycle()
     val localPhase by assistant.localPhase.collectAsStateWithLifecycle()
     val activity by assistant.activity.collectAsStateWithLifecycle()
@@ -54,6 +61,13 @@ fun JarvisApp(assistant: AssistantViewModel) {
     val voiceOpenHub by HoloHubBus.open.collectAsStateWithLifecycle()
     var onboarded by rememberSaveable { mutableStateOf(assistant.onboarded) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var canOverlay by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+
+    LifecycleResumeEffect(Unit) {
+        canOverlay = Settings.canDrawOverlays(context)
+        if (canOverlay) ActiveIndicator.showOverlay(context)
+        onPauseOrDispose {}
+    }
 
     JarvisTheme {
         Surface(color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
@@ -69,6 +83,16 @@ fun JarvisApp(assistant: AssistantViewModel) {
                     Content(assistant, state, localPhase, level, task, activity, onboarded, { onboarded = true }, tab) { tab = it }
                     if (onboarded && tab == 0) {
                         Row(Modifier.align(Alignment.TopEnd).safeDrawingPadding()) {
+                            if (!canOverlay) {
+                                TextButton(onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
+                                    }
+                                }) { Text("Enable Orb") }
+                            }
                             TextButton(onClick = { holoHub = true }) { Text("Hologram Hub") }
                             TextButton(onClick = { studio = true }) { Text("3D Skull") }
                         }
