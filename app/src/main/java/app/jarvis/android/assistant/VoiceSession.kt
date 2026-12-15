@@ -309,7 +309,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                     if (wanted && _state.value.phase == Phase.Speaking) {
                         _state.update { it.copy(phase = Phase.Listening) }
                     }
-                    if (wanted) tools.openPending().also { tools.afterTurn() }
+                    if (wanted) { tools.openPending(); tools.afterTurn() }
                 }
             }
             is LiveEvent.ToolCall -> {
