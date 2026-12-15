@@ -114,8 +114,8 @@ object InbuiltMusicPlayer {
             if (found != null) return@withContext found
         }
 
-        // Reliable iTunes fallback if Saavn mirrors are unreachable
-        runCatching {
+        // iTunes provides previews if both JioSaavn mirrors are unavailable.
+        val itunes = runCatching {
             val req = Request.Builder()
                 .url("https://itunes.apple.com/search?term=$encoded&media=music&limit=3")
                 .header("User-Agent", "Mozilla/5.0 (Linux; Android 13)")
@@ -123,13 +123,37 @@ object InbuiltMusicPlayer {
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val results = JSONObject(resp.body?.string().orEmpty()).optJSONArray("results") ?: return@use null
+                var match: Track? = null
                 for (i in 0 until results.length()) {
                     val item = results.optJSONObject(i) ?: continue
                     val stream = item.optString("previewUrl")
                     val title = item.optString("trackName")
                     val artist = item.optString("artistName")
                     if (title.isNotEmpty() && stream.startsWith("http")) {
-                        return@withContext Track(title = title, artist = artist, streamUrl = stream)
+                        if (match == null) match = Track(title = title, artist = artist, streamUrl = stream)
+                    }
+                }
+                match
+            }
+        }.getOrNull()
+        if (itunes != null) return@withContext itunes
+
+        // Deezer is a final artist-independent fallback; its public search accepts title fragments.
+        runCatching {
+            val req = Request.Builder()
+                .url("https://api.deezer.com/search?q=$encoded&limit=5")
+                .header("User-Agent", "JARVIS Android")
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val results = JSONObject(resp.body?.string().orEmpty()).optJSONArray("data") ?: return@use null
+                for (i in 0 until results.length()) {
+                    val item = results.optJSONObject(i) ?: continue
+                    val title = item.optString("title")
+                    val artist = item.optJSONObject("artist")?.optString("name").orEmpty()
+                    val preview = item.optString("preview")
+                    if (title.isNotBlank() && preview.startsWith("http")) {
+                        return@withContext Track(title, artist, preview)
                     }
                 }
                 null

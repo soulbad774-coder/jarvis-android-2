@@ -21,7 +21,7 @@ object MediaTools {
         override fun declaration() = Schema.function(
             name,
             "Streams a song online directly inside JARVIS without opening any external app or browser. Works even when the phone is locked.",
-            Schema.string("query", "Song name, artist or mood.", required = true),
+            Schema.string("query", "Full or partial song title or lyric phrase; artist is optional.", required = true),
             Schema.string("app", "Unused; kept for compatibility."),
         )
 

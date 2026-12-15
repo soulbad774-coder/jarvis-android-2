@@ -31,6 +31,9 @@ object Capabilities {
         Capability("play_song", "Play a song", Risk.Low),
         Capability("media_control", "Control music", Risk.Low),
         Capability("device_control", "Phone controls", Risk.Low),
+        Capability("toggle_connectivity", "Wi-Fi or hotspot", Risk.Medium),
+        Capability("set_brightness", "Set brightness", Risk.Low),
+        Capability("close_recent_apps", "Close recent apps", Risk.Medium),
         Capability("get_current_datetime", "Check the time", Risk.Low),
         Capability("get_weather", "Check the weather", Risk.Low),
         Capability("open_web_search", "Search the web", Risk.Low),
@@ -60,7 +63,7 @@ object Capabilities {
         Capability("call_contact", "Call", Risk.High, Finish.User, "Tap Call in the dialer."),
         Capability("whatsapp_send", "WhatsApp message", Risk.High, Finish.User, "Check the message, then tap Send in WhatsApp."),
         Capability("email_compose", "Email", Risk.High, Finish.User, "Check the email, then tap Send in the email app."),
-        Capability("sms_send", "Text message", Risk.High, Finish.User, "Check the message, then tap Send in Messages."),
+        Capability("sms_send", "Text message", Risk.High),
         Capability(
             "book_tickets", "Book tickets", Risk.Financial, Finish.User,
             "Check the show, seats and total, then pay in the booking app yourself. Nothing is booked until it confirms.",

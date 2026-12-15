@@ -30,10 +30,18 @@ object SystemControlTools {
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
             val feature = args.text("feature").lowercase()
-            val turnOn = args.text("state").lowercase() in setOf("on", "enable", "true", "start", "chalu")
+            val requested = args.text("state").lowercase()
+            val turnOn = requested in setOf("on", "enable", "enabled", "true", "start", "chalu")
+            if (requested !in setOf("on", "off", "enable", "disable", "enabled", "disabled", "true", "false", "start", "stop", "chalu", "band")) {
+                return Results.failed("invalid_state", "Choose on or off for the connectivity setting.")
+            }
+            val isWifi = feature in setOf("wifi", "wi-fi")
+            if (!isWifi && feature !in setOf("hotspot", "mobile hotspot", "personal hotspot")) {
+                return Results.failed("invalid_feature", "Choose Wi-Fi or Hotspot.")
+            }
             val ctx = host.context
 
-            if (feature.contains("wifi") || feature.contains("wi-fi")) {
+            if (isWifi) {
                 @Suppress("DEPRECATION")
                 val wm = ctx.applicationContext.getSystemService(WifiManager::class.java)
                 if (wm != null && wm.isWifiEnabled == turnOn) {
@@ -47,10 +55,10 @@ object SystemControlTools {
                 if (svc != null) {
                     svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
                     delay(650)
-                    if (clickNodeByText(svc.rootInActiveWindow, listOf("Wi-Fi", "Wi‑Fi", "Internet"))) {
+                    if (setQuickToggle(svc.rootInActiveWindow, listOf("Wi-Fi", "Wi‑Fi", "Internet"), turnOn) == true) {
                         delay(350)
                         svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-                        return Results.done("Wi-Fi toggled ${if (turnOn) "on" else "off"}, Boss.")
+                        return Results.done("Wi-Fi is ${if (turnOn) "on" else "off"}, Boss.")
                     }
                 }
                 val intent = Intent(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_WIFI else Settings.ACTION_WIFI_SETTINGS)
@@ -64,10 +72,10 @@ object SystemControlTools {
             if (svc != null) {
                 svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
                 delay(650)
-                if (clickNodeByText(svc.rootInActiveWindow, listOf("Hotspot", "Mobile Hotspot", "Personal hotspot"))) {
+                if (setQuickToggle(svc.rootInActiveWindow, listOf("Hotspot", "Mobile Hotspot", "Personal hotspot"), turnOn) == true) {
                     delay(350)
                     svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-                    return Results.done("Hotspot turned ${if (turnOn) "on" else "off"}, Boss.")
+                    return Results.done("Hotspot is ${if (turnOn) "on" else "off"}, Boss.")
                 }
             }
             val tether = Intent(Intent.ACTION_MAIN).apply {
@@ -97,10 +105,13 @@ object SystemControlTools {
                 ctx.startActivity(i)
                 return Results.failed("need_write_settings", "Please allow Modify System Settings once so I can control brightness.")
             }
-            val pct = args.optInt("percent", 50).coerceIn(5, 100)
+            val pct = args.optInt("percent", 50).coerceIn(0, 100)
             val value = (pct * 255) / 100
-            Settings.System.putInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
-            Settings.System.putInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, value)
+            if (!Settings.System.putInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL) ||
+                !Settings.System.putInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, value)
+            ) {
+                return Results.failed("brightness_failed", "Android refused the brightness change.")
+            }
             return Results.done("Brightness set to $pct percent, Boss.")
         }
     }
@@ -123,14 +134,11 @@ object SystemControlTools {
             delay(750)
             val root = svc.rootInActiveWindow ?: return Results.failed("recents_unavailable", "Could not read Recents screen.")
 
-            if (target.isEmpty() || target.equals("all", true) || target.contains("sab", true) || target.contains("recent", true)) {
+            if (target.isEmpty() || target.equals("all", true) || target in setOf("sab", "sabhi", "everything") || target.contains("recent", true)) {
                 if (clickNodeByText(root, listOf("Close all", "Clear all", "Dismiss all"))) {
                     return Results.done("Closed all recent apps, Boss.")
                 }
-                swipeUpCenter(svc)
-                delay(300)
-                svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-                return Results.done("Cleared recent task.")
+                return Results.failed("clear_all_unavailable", "I couldn't find a Close all control. Recents is open; close apps manually.")
             }
 
             // Try finding specific app card in Recents and swiping it up
@@ -178,9 +186,18 @@ object SystemControlTools {
         return cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
-    private fun swipeUpCenter(svc: AccessibilityService) {
-        val dm = svc.resources.displayMetrics
-        swipe(svc, dm.widthPixels / 2f, dm.heightPixels * 0.65f, dm.widthPixels / 2f, dm.heightPixels * 0.15f)
+    private fun setQuickToggle(root: AccessibilityNodeInfo?, labels: List<String>, turnOn: Boolean): Boolean? {
+        var node = findNodeByText(root, labels) ?: return null
+        val text = "${node.text ?: ""} ${node.contentDescription ?: ""}"
+        val current = when {
+            node.isCheckable -> node.isChecked
+            Regex("""\b(on|enabled|connected)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) -> true
+            Regex("""\b(off|disabled|disconnected)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) -> false
+            else -> null
+        } ?: return null
+        if (current == turnOn) return true
+        while (!node.isClickable && node.parent != null) node = node.parent
+        return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
     private fun swipe(svc: AccessibilityService, x1: Float, y1: Float, x2: Float, y2: Float) {

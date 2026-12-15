@@ -19,7 +19,7 @@ object MemoryTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Saves a short note the user asked to remember (where they parked, a size, a name). Never passwords, PINs, OTPs or card numbers.",
+            "Saves a short useful fact or preference the user shared or explicitly asked to remember. Never passwords, PINs, OTPs or card numbers.",
             Schema.string("note", "The note in the user's words, short and self-contained.", required = true),
             Schema.string("tier", "Only if the user says so: permanent, normal or temporary (24 hours)."),
         )

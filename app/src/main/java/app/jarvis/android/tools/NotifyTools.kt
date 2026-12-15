@@ -61,8 +61,8 @@ object NotifyTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Starts or stops watching messages: for a while the phone stays quiet and says out loud only " +
-                "who messaged or called (never what), and warns about links from unknown numbers. For 'keep an " +
+            "Starts or stops watching for important messages and missed calls; new message notifications " +
+                "also prompt locally before reading the preview aloud. For 'keep an " +
                 "eye on my messages', 'tell me if someone texts', 'stop watching'.",
             Schema.integer("minutes", "How long to watch; default 60, at most 180; 0 stops."),
         )
@@ -77,8 +77,8 @@ object NotifyTools {
             MessageWatch.start(minutes)
             val until = java.time.LocalTime.now().plusMinutes(minutes.toLong()).format(java.time.format.DateTimeFormatter.ofPattern("h:mm a"))
             return Results.done(
-                "Watching until $until. The phone will say who messaged or called, not what; it stays quiet on silent " +
-                    "or vibrate, and for groups and offers.",
+                "Watching until $until. New message previews are only read aloud after a yes/haan; other alerts " +
+                    "stay quiet on silent or vibrate, and for groups and offers.",
             )
         }
     }
