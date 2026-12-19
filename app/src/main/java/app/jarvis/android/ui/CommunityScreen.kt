@@ -276,7 +276,8 @@ fun CommunityScreen() {
             TextButton(onClick = {
                 val value = contact.trim().removePrefix("@").lowercase()
                 if (value.isNotBlank()) {
-                    blocked.add(value)
+                    val storedValue = if (value.matches(Regex("[0-9]{4}"))) "id:$value" else value
+                    if (storedValue !in blocked) blocked.add(storedValue)
                     store.blockedUsers = blocked.toSet()
                     if (backendReady) CommunityRepository.block(value, { message = "User blocked." }, { message = it })
                     else message = "Saved locally; server block is not active until connected."
