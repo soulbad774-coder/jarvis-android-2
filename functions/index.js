@@ -30,6 +30,13 @@ function privateId(uid) {
   return db.collection("users").doc(uid);
 }
 
+// Confirms that the callable backend is deployed and Firestore is actually provisioned.
+exports.communityHealth = onCall(async (request) => {
+  requireAuth(request);
+  await db.collection("_communityHealth").limit(1).get();
+  return { status: "ready" };
+});
+
 exports.registerCommunityProfile = onCall(async (request) => {
   const auth = requireAuth(request);
   const username = cleanUsername(request.data && request.data.username);
