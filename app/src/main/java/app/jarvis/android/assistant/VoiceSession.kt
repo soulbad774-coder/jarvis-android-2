@@ -352,7 +352,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
 
         // Detect speech over the assistant using echo-cancelled mic audio.
         // TalkOver buffers a few chunks so the user's first syllable is retained.
-        if (speaker.isAudible(tailMs = 120) && settings.halfDuplex && !headphonesConnected(app)) {
+        if (speaker.isAudible(tailMs = 120) && !headphonesConnected(app)) {
             val speech = talkOver.duringReply(raw, pcm)
             if (speech == null) {
                 mutedChunks++
@@ -361,7 +361,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             Diag.i("talk-over: user speech detected; interrupting assistant")
             droppingReply = true
             speaker.flush()
-            client.sendAudio(speech)
+            speech.forEach(client::sendAudio)
             _state.update { it.copy(phase = Phase.Listening) }
             return
         }
