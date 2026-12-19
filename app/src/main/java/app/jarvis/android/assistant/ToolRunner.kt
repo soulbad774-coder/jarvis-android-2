@@ -179,6 +179,10 @@ class ToolRunner(
 
     /** The user spoke or typed: their words lead again ([TurnTrust]) and may answer a reply read-back. */
     fun userSpoke(text: String = "") {
+        val watchWords = app.jarvis.android.local.HindiWords.latin(text).lowercase()
+        if (listOf("tell me when", "notify me when", "jab khatam", "khatam karega", "complete ho", "finish ho", "done ho jaye").any { it in watchWords }) {
+            TaskTracker.watchForCompletion()
+        }
         trust.userSpoke()
         if (text.isNotBlank()) loops.reset()
         Replies.heard(text)
