@@ -294,6 +294,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 _state.update { it.copy(lines = transcript.add(fromUser = false, event.text)) }
             }
             LiveEvent.Interrupted -> {
+                ActiveIndicator.setCaption(app, "")
                 // The server cut the old reply itself; audio after this is a new one.
                 Diag.i("reply: interrupted by the user's voice")
                 droppingReply = false
@@ -360,6 +361,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                 if (level >= VOICE_LEVEL) {
                     Diag.i("talk-over: headphone voice detected; interrupting assistant")
                     droppingReply = true
+                    ActiveIndicator.setCaption(app, "")
                     speaker.flush()
                     client.sendAudio(pcm)
                     _state.update { it.copy(phase = Phase.Listening) }
@@ -373,6 +375,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             }
             Diag.i("talk-over: user speech detected; interrupting assistant")
             droppingReply = true
+            ActiveIndicator.setCaption(app, "")
             speaker.flush()
             speech.forEach(client::sendAudio)
             _state.update { it.copy(phase = Phase.Listening) }
