@@ -83,10 +83,18 @@ object InbuiltMusicPlayer {
     }
 
     fun resume(): Boolean {
-        val mp = player ?: return false
-        if (!mp.isPlaying) {
-            mp.start()
-            isPlaying = true
+        val mp = player
+        if (mp != null) {
+            if (!mp.isPlaying) {
+                runCatching { mp.start() }.onFailure { return false }
+                isPlaying = true
+                return true
+            }
+            return false
+        }
+        if (playlist.isNotEmpty()) {
+            val restartAt = if (currentIndex >= playlist.lastIndex) 0 else currentIndex.coerceAtLeast(0)
+            appContext?.let { playTrackAt(it, restartAt) }
             return true
         }
         return false
@@ -114,7 +122,12 @@ object InbuiltMusicPlayer {
             RepeatMode.All -> next()
             RepeatMode.Off -> if (currentIndex < playlist.lastIndex) next() else {
                 isPlaying = false
-                appContext?.let(::stopForegroundService)
+                currentTrack = null
+                releasePlayer()
+                appContext?.let {
+                    stopForegroundService(it)
+                    abandonFocus(it)
+                }
             }
         }
     }
