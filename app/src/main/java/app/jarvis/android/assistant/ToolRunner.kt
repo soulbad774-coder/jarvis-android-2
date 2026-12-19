@@ -206,7 +206,8 @@ class ToolRunner(
             pm.queryIntentActivities(launcher, 0).map { it.activityInfo.packageName to it.loadLabel(pm).toString() }.distinctBy { it.first }
         }.getOrDefault(emptyList())
         val words = app.jarvis.android.local.HindiWords.latin(spoken).lowercase()
-        val named = installed.filter { (_, label) -> label.length >= 3 && words.contains(label.lowercase()) }.maxByOrNull { it.second.length }
+        val compactWords = words.replace(Regex("[^a-z0-9]"), "")
+        val named = installed.filter { (_, label) -> label.length >= 3 && compactWords.contains(label.lowercase().replace(Regex("[^a-z0-9]"), "")) }.maxByOrNull { it.second.length }
         val foreground = ControlService.instance?.foregroundPackage().orEmpty()
         val selected = named ?: installed.firstOrNull { it.first == foreground }
         if (selected != null) {
