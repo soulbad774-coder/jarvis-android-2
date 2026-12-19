@@ -31,6 +31,8 @@ fun BriefingSection() {
     var access by remember { mutableStateOf(NotificationWatch.allowed(context)) }
     var apps by remember { mutableStateOf(settings.briefingApps) }
     var priority by remember { mutableStateOf(settings.briefingPriority) }
+    var messageOn by remember { mutableStateOf(settings.messageWatchOn) }
+    var messageApps by remember { mutableStateOf(settings.messageWatchApps) }
     LifecycleResumeEffect(Unit) {
         access = NotificationWatch.allowed(context)
         onPauseOrDispose { }
@@ -63,15 +65,18 @@ fun BriefingSection() {
             on = it
             settings.briefingOn = it
         }
-        InfoRow(
-            "While you're busy",
-            "Say \"watch my messages\" and JARVIS says who messaged or called as it happens. Anything already told, here or " +
-                "in a briefing, isn't repeated. Replies are only drafted, and sent after you say yes.",
-        )
+        SwitchRow(
+            "Ask before reading selected app messages",
+            "When a new message arrives from an app you enable below, JARVIS asks whether to read it. Turn this off to stop all prompts.",
+            messageOn,
+        ) {
+            messageOn = it
+            settings.messageWatchOn = it
+        }
         // Apps that have notifications now, plus any already chosen. System parts ("Android System",
         // "shell", "Permission controller") have no icon in the app drawer, so they're left out.
         val pm = context.packageManager
-        val seen = (NotificationWatch.showing().map { it.packageName to it.app } + apps.map { it to it }).distinctBy { it.first }
+        val seen = (NotificationWatch.showing().map { it.packageName to it.app } + apps.map { it to it } + messageApps.map { it to it }).distinctBy { it.first }
             .filter { it.first != context.packageName && (it.first in apps || pm.getLaunchIntentForPackage(it.first) != null) }
             .sortedBy { it.second.lowercase() }
         if (seen.isEmpty()) InfoRow("Apps", "Apps appear here once they have a notification.")
@@ -84,10 +89,16 @@ fun BriefingSection() {
                     })
                     Text(if (name == pkg) pkg.substringAfterLast('.') else name)
                 }
-                FilterChip(selected = pkg in priority, onClick = {
-                    priority = if (pkg in priority) priority - pkg else priority + pkg
-                    settings.briefingPriority = priority
-                }, label = { Text("Read first") })
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FilterChip(selected = pkg in messageApps, onClick = {
+                        messageApps = if (pkg in messageApps) messageApps - pkg else messageApps + pkg
+                        settings.messageWatchApps = messageApps
+                    }, label = { Text("Ask") })
+                    FilterChip(selected = pkg in priority, onClick = {
+                        priority = if (pkg in priority) priority - pkg else priority + pkg
+                        settings.briefingPriority = priority
+                    }, label = { Text("Read first") })
+                }
             }
         }
     }
