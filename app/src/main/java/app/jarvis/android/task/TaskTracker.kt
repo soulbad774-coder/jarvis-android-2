@@ -84,7 +84,9 @@ object TaskTracker {
         }
         task.copy(state = state, steps = steps, detail = detail)
     }.also {
-        if (tool != "open_app" && _current.value?.state == TaskState.Completed && notifyWhenDone) {
+        if (tool == "open_app" && externalPackage != null) {
+            notifyWhenDone = false
+        } else if (_current.value?.state == TaskState.Completed && notifyWhenDone) {
             notifyWhenDone = false
             completionNotice = true
         }
