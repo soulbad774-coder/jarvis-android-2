@@ -18,7 +18,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -28,13 +27,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.jarvis.android.data.CommunityBus
 import app.jarvis.android.data.CommunityRepository
 import app.jarvis.android.data.CommunitySettings
-import app.jarvis.android.local.LocalTurn
 
 private val privacyModes = listOf("Everyone", "Friends / Mutuals", "Specific Contacts", "Nobody")
-private data class IncomingCommunityRequest(val id: String, val caller: String)
-private data class IncomingFriendRequest(val uid: String, val caller: String)
 
 @Composable
 fun CommunityScreen() {
@@ -46,30 +44,13 @@ fun CommunityScreen() {
     var foundUsername by remember { mutableStateOf("") }
     var selectedPrivacy by remember { mutableStateOf(store.privacyMode) }
     var contact by remember { mutableStateOf("") }
-    var backendReady by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("Connecting to Community…") }
-    var abuseCaller by remember { mutableStateOf("") }
-    val incoming = remember { mutableStateListOf<IncomingCommunityRequest>() }
-    val friendRequests = remember { mutableStateListOf<IncomingFriendRequest>() }
+    val backendReady by CommunityBus.ready.collectAsStateWithLifecycle()
+    val backendMessage by CommunityBus.message.collectAsStateWithLifecycle()
+    var message by remember { mutableStateOf("") }
+    val abuseCaller by CommunityBus.abuseCaller.collectAsStateWithLifecycle()
+    val incoming by CommunityBus.calls.collectAsStateWithLifecycle()
+    val friendRequests by CommunityBus.friends.collectAsStateWithLifecycle()
     val blocked = remember { mutableStateListOf<String>().also { it.addAll(store.blockedUsers) } }
-
-    DisposableEffect(context) {
-        CommunityRepository.start(
-            context = context,
-            onReady = { backendReady = true; message = "Community secure connection ready." },
-            onIncoming = { id, caller ->
-                incoming.add(IncomingCommunityRequest(id, caller))
-                LocalTurn.get(context).speak("Hello Sir, $caller wants to communicate with you.")
-            },
-            onFriendRequest = { uid, caller -> friendRequests.add(IncomingFriendRequest(uid, caller)) },
-            onAbuse = { caller ->
-                abuseCaller = caller
-                LocalTurn.get(context).speak("Sir, $caller has tried to contact you repeatedly. Would you like me to block them?")
-            },
-            onError = { message = it },
-        )
-        onDispose { CommunityRepository.stop() }
-    }
 
     LaunchedEffect(backendReady, username) {
         if (backendReady && username.isNotBlank()) {
@@ -88,7 +69,7 @@ fun CommunityScreen() {
         item {
             Text("Community", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 14.dp))
             Text("Jarvis-to-Jarvis communication", style = MaterialTheme.typography.titleMedium)
-            Text(message, style = MaterialTheme.typography.bodySmall)
+            Text(message.ifBlank { backendMessage }, style = MaterialTheme.typography.bodySmall)
         }
         if (username.isBlank()) {
             item {
@@ -143,8 +124,8 @@ fun CommunityScreen() {
                     Column(Modifier.padding(14.dp)) {
                         Text("@${request.caller} wants to be mutual friends.")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = { CommunityRepository.respondFriend(request.uid, true, { friendRequests.remove(request); message = "You are now mutual friends." }, { message = it }) }) { Text("Accept") }
-                            TextButton(onClick = { CommunityRepository.respondFriend(request.uid, false, { friendRequests.remove(request) }, { message = it }) }) { Text("Decline") }
+                            Button(onClick = { CommunityRepository.respondFriend(request.uid, true, { CommunityBus.removeFriend(request.uid); message = "You are now mutual friends." }, { message = it }) }) { Text("Accept") }
+                            TextButton(onClick = { CommunityRepository.respondFriend(request.uid, false, { CommunityBus.removeFriend(request.uid) }, { message = it }) }) { Text("Decline") }
                         }
                     }
                 }
@@ -160,7 +141,7 @@ fun CommunityScreen() {
                             if (backendReady) CommunityRepository.block(abuseCaller, { message = "User blocked." }, { message = it })
                             blocked.add(abuseCaller)
                             store.blockedUsers = blocked.toSet()
-                            abuseCaller = ""
+                            CommunityBus.clearAbuse()
                         }) { Text("Block caller") }
                         TextButton(onClick = { abuseCaller = "" }) { Text("Dismiss") }
                     }
@@ -177,7 +158,7 @@ fun CommunityScreen() {
                         Button(onClick = {
                             CommunityRepository.respond(request.id, true, {
                                 message = "Request accepted. Voice transport is not active in this build yet."
-                                incoming.remove(request)
+                                CommunityBus.removeCall(request.id)
                             }, { message = it })
                         }) { Text("Accept") }
                         TextButton(onClick = {
