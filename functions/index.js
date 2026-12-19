@@ -227,7 +227,7 @@ exports.lookupCommunityUser = onCall(async (request) => {
   const auth = requireAuth(request);
   const raw = String(request.data && request.data.user || "").trim();
   let targetUid = null;
-  if (/^\\d{4}$/.test(raw)) {
+  if (/^\d{4}$/.test(raw)) {
     const snap = await db.collection("usersById").doc(raw).get();
     if (snap.exists) targetUid = snap.data().uid;
   } else {
@@ -271,7 +271,7 @@ exports.unblockCommunityUser = onCall(async (request) => {
   const auth = requireAuth(request);
   const raw = String(request.data && request.data.user || "").trim();
   let targetUid = null;
-  if (/^\\d{4}$/.test(raw)) {
+  if (/^\d{4}$/.test(raw)) {
     const snap = await db.collection("usersById").doc(raw).get();
     if (snap.exists) targetUid = snap.data().uid;
   } else {
