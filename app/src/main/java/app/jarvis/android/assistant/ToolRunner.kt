@@ -210,7 +210,7 @@ class ToolRunner(
         val community = CommunitySettings(context)
         community.blockedUsers = community.blockedUsers + key
         runCatching {
-            CommunityRepository.block(target, { note("Okay, $target is blocked.") }, { Diag.w("community: server block failed: $it") })
+            CommunityRepository.block(target, {}, { Diag.w("community: server block failed: $it") })
         }.onFailure { Diag.w("community: server block unavailable: ${it.javaClass.simpleName}") }
         note("Okay, $target is blocked on this phone. I will sync the block when Community is connected.")
         Diag.i("community: local blocklist updated")
