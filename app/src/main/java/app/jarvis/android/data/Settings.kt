@@ -54,6 +54,25 @@ class Settings(context: Context) {
         get() = prefs.getStringSet("briefing_apps", emptySet()).orEmpty().toSet()
         set(value) = prefs.edit().putStringSet("briefing_apps", value).apply()
 
+    /** Apps allowed to trigger the spoken incoming-message prompt. */
+    var messageWatchOn: Boolean
+        get() = prefs.getBoolean("message_watch_on", false)
+        set(value) = prefs.edit().putBoolean("message_watch_on", value).apply()
+
+    var messageWatchApps: Set<String>
+        get() = prefs.getStringSet("message_watch_apps", emptySet()).orEmpty().toSet()
+        set(value) = prefs.edit().putStringSet("message_watch_apps", value).apply()
+
+    /** Keep the inbuilt music queue repeating after its last track. */
+    var musicLoop: Boolean
+        get() = prefs.getBoolean("music_loop", true)
+        set(value) = prefs.edit().putBoolean("music_loop", value).apply()
+
+    /** Show spoken reply captions under the floating orb. */
+    var overlayCaptions: Boolean
+        get() = prefs.getBoolean("overlay_captions", true)
+        set(value) = prefs.edit().putBoolean("overlay_captions", value).apply()
+
     /** Apps the briefing reads first. */
     var briefingPriority: Set<String>
         get() = prefs.getStringSet("briefing_priority", emptySet()).orEmpty().toSet()
