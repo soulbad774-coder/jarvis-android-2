@@ -183,9 +183,9 @@ class ToolRunner(
     /** The user spoke or typed: their words lead again ([TurnTrust]) and may answer a reply read-back. */
     fun userSpoke(text: String = "") {
         val watchWords = app.jarvis.android.local.HindiWords.latin(text).lowercase()
-        if (listOf("tell me when", "notify me when", "jab khatam", "khatam karega", "complete ho", "finish ho", "done ho jaye").any { it in watchWords }) {
+        if (listOf("tell me when", "notify me when", "jab khatam", "khatam karega", "complete ho", "finish ho", "done ho jaye", "kaam khatam", "work completes").any { it in watchWords }) {
             TaskTracker.watchForCompletion()
-            if ("chatgpt" in watchWords) TaskTracker.watchExternalApp("com.openai.chatgpt", "ChatGPT")
+            watchNamedOrForegroundApp(text)
         }
         trust.userSpoke()
         if (text.isNotBlank()) loops.reset()
@@ -196,6 +196,25 @@ class ToolRunner(
         if (text.isNotBlank()) Habits.get(context).stopExpecting()
         offCommand(heard.toString())
         phoneCommand(heard.toString())
+    }
+
+    /** Resolve the app named in the user's request from all installed launcher apps; if unnamed, watch the current foreground app. */
+    private fun watchNamedOrForegroundApp(spoken: String) {
+        val pm = context.packageManager
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val installed = runCatching {
+            pm.queryIntentActivities(launcher, 0).map { it.activityInfo.packageName to it.loadLabel(pm).toString() }.distinctBy { it.first }
+        }.getOrDefault(emptyList())
+        val words = app.jarvis.android.local.HindiWords.latin(spoken).lowercase()
+        val named = installed.filter { (_, label) -> label.length >= 3 && words.contains(label.lowercase()) }.maxByOrNull { it.second.length }
+        val foreground = ControlService.instance?.foregroundPackage().orEmpty()
+        val selected = named ?: installed.firstOrNull { it.first == foreground }
+        if (selected != null) {
+            TaskTracker.watchExternalApp(selected.first, selected.second)
+            Diag.i("task: watching requested app ${selected.second}")
+        } else {
+            Diag.i("task: completion watch requested; no app could be identified")
+        }
     }
 
     /** Numbers and taps have no Gemini tool: said in a chat, the chat ends and the phone does them. */
