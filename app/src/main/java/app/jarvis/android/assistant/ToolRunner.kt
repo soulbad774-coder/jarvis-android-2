@@ -26,6 +26,7 @@ import app.jarvis.android.local.Steps
 import app.jarvis.android.learn.Habits
 import app.jarvis.android.data.Settings as AppSettings
 import app.jarvis.android.data.CommunitySettings
+import app.jarvis.android.data.CommunityRepository
 import app.jarvis.android.R
 import app.jarvis.android.control.ControlService
 import app.jarvis.android.control.LockedUse
@@ -208,7 +209,10 @@ class ToolRunner(
         val key = if (target.matches(Regex("[0-9]{4}"))) "id:$target" else target
         val community = CommunitySettings(context)
         community.blockedUsers = community.blockedUsers + key
-        note("Okay, $target is blocked in your Community settings.")
+        runCatching {
+            CommunityRepository.block(target, { note("Okay, $target is blocked.") }, { Diag.w("community: server block failed: $it") })
+        }.onFailure { Diag.w("community: server block unavailable: ${it.javaClass.simpleName}") }
+        note("Okay, $target is blocked on this phone. I will sync the block when Community is connected.")
         Diag.i("community: local blocklist updated")
     }
 
