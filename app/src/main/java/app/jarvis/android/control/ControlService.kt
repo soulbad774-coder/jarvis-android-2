@@ -11,6 +11,8 @@ import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import app.jarvis.android.Diag
+import app.jarvis.android.task.TaskTracker
+import app.jarvis.android.local.LocalTurn
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -47,7 +49,20 @@ class ControlService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event != null && numbersLazy.isInitialized()) numbers.onScreenEvent(event)
+        if (event == null) return
+        if (numbersLazy.isInitialized()) numbers.onScreenEvent(event)
+        val pkg = event.packageName?.toString().orEmpty()
+        val visible = buildString {
+            event.text.forEach { append(it).append(' ') }
+            event.source?.let { node ->
+                append(node.text ?: "").append(' ')
+                append(node.contentDescription ?: "")
+            }
+        }
+        TaskTracker.observeExternalProgress(pkg, visible)?.let { appName ->
+            Diag.i("task: completion detected in watched app $appName")
+            LocalTurn.get(this).speak("Boss, $appName ka kaam complete ho gaya.")
+        }
     }
 
     override fun onInterrupt() = Unit
