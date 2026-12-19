@@ -61,7 +61,7 @@ class ActiveIndicator(private val context: Context) {
         val windows = winContext.getSystemService(WindowManager::class.java) ?: return
 
         val density = appContext.resources.displayMetrics.density
-        val width = (62 * density).toInt()
+        val width = (68 * density).toInt()
         val height = (92 * density).toInt()
         val slop = 8 * density
         val bubble = JarvisCircularOrbView(winContext)
