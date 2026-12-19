@@ -12,10 +12,9 @@ API key**: no account, no subscription, no other AI app needed.
 - **Talk:** tap the mic in JARVIS (or use it as your phone's assistant) and speak, or type.
   It keeps listening for your next command for as long as you choose (15 s to "until I say
   stop"); say "stop" or "stop listening" to end.
-- **Your messages:** "What did I miss?" says who wrote, what it says and a possible next step
-  (codes hidden, scam links flagged); "keep an eye on my messages" says who messages as it
-  happens, never repeating what it already told you. Replies: it reads your reply back and
-  sends only after **you** say "yes" / "haan".
+- **Your messages:** choose which apps may trigger an incoming-message prompt and switch each app on or off. JARVIS asks before reading a new message and can draft a suggested reply; sending still requires an exact read-back and your explicit confirmation. "What did I miss?" summarizes recent notifications (codes hidden, scam links flagged).
+- **Music:** queues up to 20 matching tracks, advances automatically, and can repeat the whole queue indefinitely. Use the Settings switch or say "loop on" / "loop off"; next and previous controls work with the inbuilt player.
+- **Floating orb:** animated blue arrow orb with optional spoken-word captions; captions can be switched off in Settings.
 - **Calls, WhatsApp, SMS, email:** opens the right app with everything filled in; you tap
   Send or Call.
 - **Calendar:** "what's on today?", "add a meeting tomorrow at 4" (you tap Save).
