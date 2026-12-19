@@ -266,3 +266,72 @@ exports.respondCommunityCall = onCall(async (request) => {
   });
   return result ? { status: decision === "accept" ? "accepted" : "declined" } : unavailable();
 });
+
+exports.unblockCommunityUser = onCall(async (request) => {
+  const auth = requireAuth(request);
+  const raw = String(request.data && request.data.user || "").trim();
+  let targetUid = null;
+  if (/^\\d{4}$/.test(raw)) {
+    const snap = await db.collection("usersById").doc(raw).get();
+    if (snap.exists) targetUid = snap.data().uid;
+  } else {
+    const username = cleanUsername(raw);
+    if (validUsername(username)) {
+      const snap = await db.collection("usernames").doc(username).get();
+      if (snap.exists) targetUid = snap.data().uid;
+    }
+  }
+  if (!targetUid || targetUid === auth.uid) return unavailable();
+  await privateId(auth.uid).collection("blockedCallers").doc(targetUid).delete();
+  return { status: "ok" };
+});
+
+exports.requestCommunityFriend = onCall(async (request) => {
+  const auth = requireAuth(request);
+  const username = cleanUsername(request.data && request.data.username);
+  if (!validUsername(username)) throw new HttpsError("invalid-argument", "Invalid username.");
+  const [callerSnap, targetName] = await Promise.all([
+    privateId(auth.uid).get(),
+    db.collection("usernames").doc(username).get()
+  ]);
+  if (!callerSnap.exists || !targetName.exists || targetName.data().uid === auth.uid) return unavailable();
+  const targetUid = targetName.data().uid;
+  const [blockedByTarget, blockedByCaller] = await Promise.all([
+    privateId(targetUid).collection("blockedCallers").doc(auth.uid).get(),
+    privateId(auth.uid).collection("blockedCallers").doc(targetUid).get()
+  ]);
+  if (blockedByTarget.exists || blockedByCaller.exists) return unavailable();
+  await privateId(targetUid).collection("friendRequests").doc(auth.uid).set({
+    callerUsername: callerSnap.data().username,
+    createdAt: FieldValue.serverTimestamp()
+  });
+  return { status: "request_sent" };
+});
+
+exports.respondCommunityFriendRequest = onCall(async (request) => {
+  const auth = requireAuth(request);
+  const callerUid = String(request.data && request.data.callerUid || "");
+  const accept = request.data && request.data.accept === true;
+  if (!/^[A-Za-z0-9_-]{20,128}$/.test(callerUid) || callerUid === auth.uid) {
+    throw new HttpsError("invalid-argument", "Invalid friend request.");
+  }
+  const requestRef = privateId(auth.uid).collection("friendRequests").doc(callerUid);
+  const callerFriendRef = privateId(callerUid).collection("friends").doc(auth.uid);
+  const receiverFriendRef = privateId(auth.uid).collection("friends").doc(callerUid);
+  const ok = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(requestRef);
+    if (!snap.exists) return false;
+    if (accept) {
+      const [a, b] = await Promise.all([
+        tx.get(privateId(auth.uid).collection("blockedCallers").doc(callerUid)),
+        tx.get(privateId(callerUid).collection("blockedCallers").doc(auth.uid))
+      ]);
+      if (a.exists || b.exists) return false;
+      tx.set(callerFriendRef, { createdAt: FieldValue.serverTimestamp() });
+      tx.set(receiverFriendRef, { createdAt: FieldValue.serverTimestamp() });
+    }
+    tx.delete(requestRef);
+    return true;
+  });
+  return ok ? { status: accept ? "friends" : "declined" } : unavailable();
+});
