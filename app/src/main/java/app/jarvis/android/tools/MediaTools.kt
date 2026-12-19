@@ -80,7 +80,7 @@ object MediaTools {
                 InbuiltMusicPlayer.setLoop(enabled)
                 return Results.done(if (enabled) "Playlist repeat is on." else "Playlist repeat is off.")
             }
-            if (InbuiltMusicPlayer.currentTrack != null) {
+            if (InbuiltMusicPlayer.playlist.isNotEmpty()) {
                 when (action) {
                     "pause" -> if (InbuiltMusicPlayer.pause()) return Results.done("Paused.")
                     "play" -> if (InbuiltMusicPlayer.resume()) return Results.done("Playing.")
