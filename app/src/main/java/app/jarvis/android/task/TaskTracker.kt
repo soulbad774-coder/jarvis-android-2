@@ -31,6 +31,11 @@ object TaskTracker {
     val current: StateFlow<Task?> = _current.asStateFlow()
     @Volatile private var turn = 0
     @Volatile private var taskTurn = -1
+    @Volatile private var notifyWhenDone = false
+    @Volatile private var completionNotice = false
+
+    fun watchForCompletion() { notifyWhenDone = true; completionNotice = false }
+    @Synchronized fun takeCompletionNotice(): Boolean = completionNotice.also { completionNotice = false }
 
     /** The user spoke: a new request may begin. */
     fun heard() {
@@ -61,6 +66,11 @@ object TaskTracker {
             else -> TaskState.Completed
         }
         task.copy(state = state, steps = steps, detail = detail)
+    }.also {
+        if (tool != "open_app" && _current.value?.state == TaskState.Completed && notifyWhenDone) {
+            notifyWhenDone = false
+            completionNotice = true
+        }
     }
 
     fun confirming(what: String) = _current.update { it?.copy(state = TaskState.AwaitingConfirmation, detail = what) }
@@ -76,6 +86,7 @@ object TaskTracker {
 
     fun clear() {
         _current.value = null
+        completionNotice = false
     }
 }
 
