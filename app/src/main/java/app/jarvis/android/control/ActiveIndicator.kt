@@ -61,19 +61,20 @@ class ActiveIndicator(private val context: Context) {
         val windows = winContext.getSystemService(WindowManager::class.java) ?: return
 
         val density = appContext.resources.displayMetrics.density
-        val size = (68 * density).toInt()
+        val width = (124 * density).toInt()
+        val height = (104 * density).toInt()
         val slop = 8 * density
         val bubble = JarvisCircularOrbView(winContext)
 
         val lp = WindowManager.LayoutParams(
-            size,
-            size,
+            width,
+            height,
             windowType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = appContext.resources.displayMetrics.widthPixels - size - (10 * density).toInt()
+            x = appContext.resources.displayMetrics.widthPixels - width - (10 * density).toInt()
             y = (160 * density).toInt()
         }
 
@@ -139,6 +140,7 @@ class ActiveIndicator(private val context: Context) {
     private class JarvisCircularOrbView(context: Context) : View(context) {
         private var phase = 0f
         private var listenSweep = 0f
+        @Volatile private var captionText: String = ""
         private val oval = RectF()
         private val statusRect = RectF()
         private val clipCircle = Path()
@@ -166,11 +168,25 @@ class ActiveIndicator(private val context: Context) {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.BUTT
         }
-        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+            setShadowLayer(5f, 0f, 2f, 0xAA6CCBFF.toInt())
+        }
+        private val eyePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(12, 20, 34)
+            style = Paint.Style.FILL
+        }
+        private val fiberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(170, 108, 218, 255)
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val captionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textAlign = Paint.Align.CENTER
-            isFakeBoldText = true
-            letterSpacing = 0.08f
+            textSize = 10f * resources.displayMetrics.density
+            setShadowLayer(3f, 0f, 1f, Color.BLACK)
         }
         private val statusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -199,8 +215,8 @@ class ActiveIndicator(private val context: Context) {
             val w = width.toFloat()
             val h = height.toFloat()
             val cx = w / 2f
-            val cy = h / 2f
-            val r = (minOf(w, h) / 2f) - 5f
+            val cy = h * 0.37f
+            val r = (minOf(w * 0.72f, h * 0.70f) / 2f) - 3f
 
             canvas.save()
             clipCircle.rewind()
@@ -209,6 +225,20 @@ class ActiveIndicator(private val context: Context) {
 
             // Circular core sphere
             canvas.drawCircle(cx, cy, r, bgPaint)
+            // Fine blue fibers make the floating orb resemble the supplied fuzzy blue reference.
+            for (i in 0 until 180) {
+                val angle = i * (Math.PI * 2.0 / 180.0)
+                val length = r * (0.025f + ((i * 17) % 9) * 0.004f)
+                fiberPaint.strokeWidth = r * (0.012f + ((i * 7) % 4) * 0.003f)
+                val inner = r * 0.91f
+                canvas.drawLine(
+                    cx + cos(angle).toFloat() * inner,
+                    cy + sin(angle).toFloat() * inner,
+                    cx + cos(angle).toFloat() * (r + length),
+                    cy + sin(angle).toFloat() * (r + length),
+                    fiberPaint,
+                )
+            }
             rimPaint.strokeWidth = r * 0.05f
             canvas.drawCircle(cx, cy, r * 0.94f, rimPaint)
 
@@ -235,10 +265,20 @@ class ActiveIndicator(private val context: Context) {
                 canvas.drawArc(oval, phase * 0.6f + s * 45f, 28f, false, segPaint)
             }
 
-            // Center J.A.R.V.I.S. label
-            textPaint.textSize = r * 0.23f
-            val textY = cy - (textPaint.descent() + textPaint.ascent()) / 2f
-            canvas.drawText("J.A.R.V.I.S.", cx, textY, textPaint)
+            // Fixed white rounded directional arrow and its two dark eyes.
+            val arrow = Path().apply {
+                moveTo(cx - r * 0.47f, cy - r * 0.55f)
+                cubicTo(cx - r * 0.60f, cy - r * 0.72f, cx - r * 0.46f, cy - r * 0.79f, cx - r * 0.28f, cy - r * 0.69f)
+                lineTo(cx + r * 0.50f, cy - r * 0.22f)
+                cubicTo(cx + r * 0.70f, cy - r * 0.10f, cx + r * 0.67f, cy + r * 0.08f, cx + r * 0.46f, cy + r * 0.14f)
+                lineTo(cx + r * 0.12f, cy + r * 0.22f)
+                lineTo(cx - r * 0.08f, cy + r * 0.62f)
+                cubicTo(cx - r * 0.19f, cy + r * 0.83f, cx - r * 0.39f, cy + r * 0.76f, cx - r * 0.43f, cy + r * 0.55f)
+                close()
+            }
+            canvas.drawPath(arrow, arrowPaint)
+            canvas.drawOval(cx - r * 0.23f, cy - r * 0.27f, cx - r * 0.11f, cy - r * 0.02f, eyePaint)
+            canvas.drawOval(cx + r * 0.02f, cy - r * 0.24f, cx + r * 0.15f, cy + r * 0.01f, eyePaint)
 
             // Outer Green -> Red loading circle when listening/processing
             if (isListening) {
@@ -258,6 +298,20 @@ class ActiveIndicator(private val context: Context) {
                 statusPaint.shader = null
             }
             canvas.restore()
+            val caption = captionText.take(48)
+            if (caption.isNotBlank()) {
+                val maxWidth = w - 8f * resources.displayMetrics.density
+                val fitted = if (captionPaint.measureText(caption) > maxWidth) {
+                    val shortened = caption.take(36).trimEnd()
+                    "$shortened…"
+                } else caption
+                canvas.drawText(fitted, cx, h - 5f * resources.displayMetrics.density, captionPaint)
+            }
+        }
+
+        fun setCaption(value: String) {
+            captionText = value
+            postInvalidate()
         }
 
         fun stopAnim() { animator.cancel() }
@@ -276,6 +330,11 @@ class ActiveIndicator(private val context: Context) {
         private var focusReq: AudioFocusRequest? = null
         private var focusContext: Context? = null
         private val legacyFocusListener = AudioManager.OnAudioFocusChangeListener { }
+
+        fun setCaption(context: Context, text: String) {
+            val enabled = runCatching { app.jarvis.android.data.Settings(context).overlayCaptions }.getOrDefault(true)
+            (activeView as? JarvisCircularOrbView)?.setCaption(if (enabled) text else "")
+        }
 
         fun setListening(listening: Boolean) {
             isListening = listening
