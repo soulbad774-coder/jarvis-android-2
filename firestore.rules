@@ -4,6 +4,10 @@ service cloud.firestore {
     match /users/{uid}/{document=**} {
       allow read, write: if false;
     }
+    match /users/{uid}/friendRequests/{requestId} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow write: if false;
+    }
     match /users/{uid}/abuseAlerts/{alertId} {
       allow read: if request.auth != null && request.auth.uid == uid;
       allow write: if false;
