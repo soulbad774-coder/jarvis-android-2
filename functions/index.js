@@ -185,7 +185,9 @@ exports.requestCommunityCall = onCall(async (request) => {
 
     const rate = rateSnap.exists ? rateSnap.data() : {};
     const windowStart = Number(rate.windowStart || 0);
-    const attempts = now - windowStart < RATE_WINDOW_MS ? Number(rate.attempts || 0) + 1 : 1;
+    const activeWindow = now - windowStart < RATE_WINDOW_MS;
+    const nextWindowStart = activeWindow ? windowStart : now;
+    const attempts = activeWindow ? Number(rate.attempts || 0) + 1 : 1;
     const mutedUntil = Number(rate.mutedUntil || 0);
     if (mutedUntil > now) return { allowed: false };
     if (attempts > MAX_ATTEMPTS) {
@@ -203,7 +205,7 @@ exports.requestCommunityCall = onCall(async (request) => {
       });
       return { allowed: false, rateLimited: true };
     }
-    tx.set(rateRef, { windowStart: now - (now - windowStart < RATE_WINDOW_MS ? 0 : 0), attempts, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    tx.set(rateRef, { windowStart: nextWindowStart, attempts, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
     tx.create(requestRef, {
       callerUid: auth.uid,
       receiverUid: targetUid,
@@ -219,4 +221,48 @@ exports.requestCommunityCall = onCall(async (request) => {
   // The receiver app listens to its own pending callRequests and announces the caller.
   // No microphone audio or media stream is routed by this request.
   return { status: "ringing", requestId: requestRef.id };
+});
+
+exports.lookupCommunityUser = onCall(async (request) => {
+  const auth = requireAuth(request);
+  const raw = String(request.data && request.data.user || "").trim();
+  let targetUid = null;
+  if (/^\\d{4}$/.test(raw)) {
+    const snap = await db.collection("usersById").doc(raw).get();
+    if (snap.exists) targetUid = snap.data().uid;
+  } else {
+    const username = cleanUsername(raw);
+    if (validUsername(username)) {
+      const snap = await db.collection("usernames").doc(username).get();
+      if (snap.exists) targetUid = snap.data().uid;
+    }
+  }
+  if (!targetUid || targetUid === auth.uid) return unavailable();
+  const [blockedByTarget, blockedByCaller, targetProfile] = await Promise.all([
+    privateId(targetUid).collection("blockedCallers").doc(auth.uid).get(),
+    privateId(auth.uid).collection("blockedCallers").doc(targetUid).get(),
+    privateId(targetUid).get()
+  ]);
+  if (blockedByTarget.exists || blockedByCaller.exists || !targetProfile.exists) return unavailable();
+  return { status: "found", username: targetProfile.data().username };
+});
+
+exports.respondCommunityCall = onCall(async (request) => {
+  const auth = requireAuth(request);
+  const requestId = String(request.data && request.data.requestId || "");
+  const decision = String(request.data && request.data.decision || "");
+  if (!/^[A-Za-z0-9]{10,40}$/.test(requestId) || !["accept", "decline"].includes(decision)) {
+    throw new HttpsError("invalid-argument", "Invalid call response.");
+  }
+  const ref = db.collection("callRequests").doc(requestId);
+  const result = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists || snap.data().receiverUid !== auth.uid || snap.data().status !== "ringing") return false;
+    tx.update(ref, {
+      status: decision === "accept" ? "accepted" : "declined",
+      respondedAt: FieldValue.serverTimestamp()
+    });
+    return true;
+  });
+  return result ? { status: decision === "accept" ? "accepted" : "declined" } : unavailable();
 });
