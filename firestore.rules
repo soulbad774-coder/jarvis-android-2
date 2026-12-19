@@ -1,13 +1,19 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Private profile, identifiers, blocklists and call routing are server-only.
     match /users/{uid}/{document=**} {
       allow read, write: if false;
     }
+    match /users/{uid}/abuseAlerts/{alertId} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow write: if false;
+    }
     match /usersById/{id} { allow read, write: if false; }
     match /usernames/{username} { allow read, write: if false; }
-    match /callRequests/{requestId} { allow read, write: if false; }
+    match /callRequests/{requestId} {
+      allow read: if request.auth != null && resource.data.receiverUid == request.auth.uid;
+      allow write: if false;
+    }
     match /rateLimits/{uid} { allow read, write: if false; }
     match /abuseAlerts/{alertId} { allow read, write: if false; }
   }
