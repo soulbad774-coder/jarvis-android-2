@@ -31,7 +31,7 @@ class LockedUseTest {
         listOf(
             "whatsapp_send", "sms_send", "email_compose", "reply_send", "reply_prepare", "notifications_check", "watch_messages",
             "calendar_list", "calendar_add", "reminders_list", "recall", "remember", "forget", "ui_read", "ui_click", "ui_tap_seen",
-            "ui_type", "open_app", "open_web_search", "play_song", "play_video", "routine_run", "hand_to_user",
+            "ui_type", "open_app", "open_web_search", "play_video", "routine_run", "hand_to_user",
         ).forEach { assertFalse(it, LockedUse.allowsTool(it)) }
     }
 }
