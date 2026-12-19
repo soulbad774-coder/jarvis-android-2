@@ -1,0 +1,120 @@
+package app.jarvis.android.data
+
+import android.content.Context
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.functions.FirebaseFunctions
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Authenticated Community API. The server is authoritative for identity, IDs, privacy,
+ * blocking and rate limits. This client never receives the private routing ID.
+ */
+object CommunityRepository {
+    private var callsListener: ListenerRegistration? = null
+    private var abuseListener: ListenerRegistration? = null
+    private val announced = ConcurrentHashMap.newKeySet<String>()
+
+    fun start(
+        context: Context,
+        onReady: () -> Unit,
+        onIncoming: (requestId: String, callerUsername: String) -> Unit,
+        onAbuse: (callerUsername: String) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            onError("Community server is not configured on this build yet.")
+            return
+        }
+        val auth = FirebaseAuth.getInstance()
+        val ready: (String) -> Unit = { uid ->
+            val db = FirebaseFirestore.getInstance()
+            callsListener?.remove()
+            abuseListener?.remove()
+            callsListener = db.collection("callRequests")
+                .whereEqualTo("receiverUid", uid)
+                .whereEqualTo("status", "ringing")
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        onError("Could not receive Community requests.")
+                    } else {
+                        snapshot?.documentChanges?.filter { it.type == com.google.firebase.firestore.DocumentChange.Type.ADDED }?.forEach { change ->
+                            val id = change.document.id
+                            val caller = change.document.getString("callerUsername") ?: "a JARVIS user"
+                            if (announced.add(id)) onIncoming(id, caller)
+                        }
+                    }
+                }
+            abuseListener = db.collection("users").document(uid).collection("abuseAlerts")
+                .addSnapshotListener { snapshot, error ->
+                    if (error == null) {
+                        snapshot?.documentChanges?.filter { it.type == com.google.firebase.firestore.DocumentChange.Type.ADDED }?.forEach { change ->
+                            onAbuse(change.document.getString("callerUsername") ?: "a user")
+                        }
+                    }
+                }
+            onReady()
+        }
+        val current = auth.currentUser
+        if (current != null) ready(current.uid)
+        else auth.signInAnonymously()
+            .addOnSuccessListener { ready(it.user?.uid ?: onError("Community sign-in failed.").let { "" }) }
+            .addOnFailureListener { onError("Community sign-in failed: ${it.localizedMessage ?: "try again"}") }
+    }
+
+    fun register(username: String, onSuccess: () -> Unit, onError: (String) -> Unit) =
+        call("registerCommunityProfile", mapOf("username" to username), onSuccess, onError)
+
+    fun lookup(user: String, onSuccess: (String) -> Unit, onUnavailable: () -> Unit, onError: (String) -> Unit) {
+        FirebaseFunctions.getInstance().getHttpsCallable("lookupCommunityUser").call(mapOf("user" to user))
+            .addOnSuccessListener { result ->
+                val data = result.data as? Map<*, *>
+                if (data?.get("status") == "found") onSuccess(data["username"] as? String ?: "")
+                else onUnavailable()
+            }
+            .addOnFailureListener { onError(it.localizedMessage ?: "Search failed.") }
+    }
+
+    fun requestCall(user: String, onSuccess: (String) -> Unit, onError: (String) -> Unit) {
+        FirebaseFunctions.getInstance().getHttpsCallable("requestCommunityCall").call(mapOf("user" to user))
+            .addOnSuccessListener { result ->
+                val data = result.data as? Map<*, *>
+                if (data?.get("status") == "ringing") onSuccess("Request sent.")
+                else onSuccess("User unavailable")
+            }
+            .addOnFailureListener { onError(it.localizedMessage ?: "Could not send request.") }
+    }
+
+    fun respond(requestId: String, accept: Boolean, onSuccess: () -> Unit, onError: (String) -> Unit) =
+        call("respondCommunityCall", mapOf("requestId" to requestId, "decision" to if (accept) "accept" else "decline"), onSuccess, onError)
+
+    fun setPrivacy(mode: String, onError: (String) -> Unit) {
+        val serverMode = when (mode) {
+            "Friends / Mutuals" -> "Friends"
+            "Specific Contacts" -> "Allowlist"
+            else -> mode
+        }
+        call("setCommunityPrivacy", mapOf("mode" to serverMode), {}, onError)
+    }
+
+    fun allow(username: String, onSuccess: () -> Unit, onError: (String) -> Unit) =
+        call("setCommunityContactPermission", mapOf("username" to username), onSuccess, onError)
+
+    fun block(user: String, onSuccess: () -> Unit, onError: (String) -> Unit) =
+        call("blockCommunityUser", mapOf("user" to user), onSuccess, onError)
+
+    fun stop() {
+        callsListener?.remove()
+        abuseListener?.remove()
+        callsListener = null
+        abuseListener = null
+    }
+
+    private fun call(name: String, data: Map<String, Any>, onSuccess: () -> Unit, onError: (String) -> Unit) {
+        FirebaseFunctions.getInstance().getHttpsCallable(name).call(data)
+            .addOnSuccessListener { onSuccess() }
+            .addOnFailureListener { onError(it.localizedMessage ?: "Community request failed.") }
+    }
+}
