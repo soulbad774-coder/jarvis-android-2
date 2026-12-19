@@ -289,6 +289,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
             }
             is LiveEvent.AssistantText -> if (!droppingReply) {
                 lastActivity = SystemClock.elapsedRealtime()
+                ActiveIndicator.setCaption(app, event.text)
                 _state.update { it.copy(lines = transcript.add(fromUser = false, event.text)) }
             }
             LiveEvent.Interrupted -> {
