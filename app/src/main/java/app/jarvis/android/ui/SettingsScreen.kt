@@ -94,6 +94,7 @@ fun SettingsScreen(assistant: AssistantViewModel) {
             ) {
                 overlayCaptions = it
                 prefs.overlayCaptions = it
+                if (!it) app.jarvis.android.control.ActiveIndicator.setCaption(context, "")
             }
         }
 
