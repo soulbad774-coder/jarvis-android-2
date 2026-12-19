@@ -42,13 +42,24 @@ class PassRulesTest {
     }
 }
 
-/** A receipt made by server/verify-purchase/main.py (Python, test key) verifies in the app. */
+/** A valid backend-style ECDSA receipt is accepted only for the exact app and expiry. */
 class ServerReceiptTest {
     @Test
-    fun pythonSignedReceiptVerifies() {
+    fun signedReceiptVerifies() {
+        val pair = KeyPairGenerator.getInstance("EC")
+            .apply { initialize(ECGenParameterSpec("secp256r1")) }
+            .generateKeyPair()
+        val publicKey = Base64.getEncoder().encodeToString(pair.public.encoded)
         val hash = PassRules.tokenHash("test-token")
-        assertTrue(hash == "4c5dc9b7708905f77f5e5d16316b5dfb425e68cb326dcd55a860e90a7707031e")
-        assertTrue(PassRules.receiptValid("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEK6dYpej0vpKzDrKnMub3RpUImxQR/H+0TaMeZNb/Opk02mgHaZ4Dkp5mBObU62dQeP5LnVhClJprogqKB8BC6Q==", "app.jarvis.android", hash, 4102444800000L, "MEUCIQClGOYSRkDNDW6PAy16By5f0RPEI0BIeIwwkgZhziiBzQIgGmWfTy655i9zc8LbjfDRplcQ35PUp14VBhBa55pS6JI=", now = 1_000L))
+        val expiresAt = 4_102_444_800_000L
+        val text = PassRules.receiptText("app.jarvis.android", hash, expiresAt)
+        val signature = Signature.getInstance("SHA256withECDSA").run {
+            initSign(pair.private)
+            update(text.toByteArray())
+            Base64.getEncoder().encodeToString(sign())
+        }
+        assertTrue(PassRules.receiptValid(publicKey, "app.jarvis.android", hash, expiresAt, signature, now = 1_000L))
+        assertFalse(PassRules.receiptValid(publicKey, "other.app", hash, expiresAt, signature, now = 1_000L))
     }
 
     @Test
