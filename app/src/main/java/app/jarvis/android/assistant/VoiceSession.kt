@@ -357,7 +357,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         // Detect speech over the assistant using echo-cancelled mic audio.
         // TalkOver buffers a few chunks so the user's first syllable is retained.
         if (speaker.isAudible(tailMs = 120)) {
-            if (headphonesConnected(app)) {
+            if (headphonesConnected(app) || !talkOver.available) {
                 if (level >= VOICE_LEVEL) {
                     Diag.i("talk-over: headphone voice detected; interrupting assistant")
                     droppingReply = true
