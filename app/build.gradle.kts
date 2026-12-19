@@ -116,6 +116,9 @@ dependencies {
     // Usage statistics (opt-in, allowlisted events only; see data/UsageStats).
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.analytics)
+    implementation(libs.firebase.auth)
+    implementation(libs.firebase.firestore)
+    implementation(libs.firebase.functions)
     // Ads and Google's consent form (both builds); the ad-free pass (Play build only).
     implementation(libs.play.services.ads)
     implementation(libs.ump)
