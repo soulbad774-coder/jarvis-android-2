@@ -25,6 +25,7 @@ import app.jarvis.android.local.SkippedSteps
 import app.jarvis.android.local.Steps
 import app.jarvis.android.learn.Habits
 import app.jarvis.android.data.Settings as AppSettings
+import app.jarvis.android.data.CommunitySettings
 import app.jarvis.android.R
 import app.jarvis.android.control.ControlService
 import app.jarvis.android.control.LockedUse
@@ -182,6 +183,7 @@ class ToolRunner(
 
     /** The user spoke or typed: their words lead again ([TurnTrust]) and may answer a reply read-back. */
     fun userSpoke(text: String = "") {
+        blockCommunityUser(text)
         val watchWords = app.jarvis.android.local.HindiWords.latin(text).lowercase()
         if (listOf("tell me when", "notify me when", "jab khatam", "khatam karega", "complete ho", "finish ho", "done ho jaye", "kaam khatam", "work completes").any { it in watchWords }) {
             TaskTracker.watchForCompletion()
@@ -196,6 +198,18 @@ class ToolRunner(
         if (text.isNotBlank()) Habits.get(context).stopExpecting()
         offCommand(heard.toString())
         phoneCommand(heard.toString())
+    }
+
+    /** Persist a local Community block. Remote callers still require server-side enforcement. */
+    private fun blockCommunityUser(spoken: String) {
+        val normalized = app.jarvis.android.local.HindiWords.latin(spoken).trim()
+        val match = Regex("(?i)(?:jarvis\\s+)?block\\s+(@?[a-z0-9_]{3,20}|[0-9]{4})").find(normalized) ?: return
+        val target = match.groupValues[1].removePrefix("@").lowercase()
+        val key = if (target.matches(Regex("[0-9]{4}"))) "id:$target" else target
+        val community = CommunitySettings(context)
+        community.blockedUsers = community.blockedUsers + key
+        note("Okay, $target is blocked in your Community settings.")
+        Diag.i("community: local blocklist updated")
     }
 
     /** Resolve the app named in the user's request from all installed launcher apps; if unnamed, watch the current foreground app. */
