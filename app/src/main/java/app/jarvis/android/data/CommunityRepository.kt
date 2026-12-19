@@ -60,7 +60,10 @@ object CommunityRepository {
         val current = auth.currentUser
         if (current != null) ready(current.uid)
         else auth.signInAnonymously()
-            .addOnSuccessListener { ready(it.user?.uid ?: onError("Community sign-in failed.").let { "" }) }
+            .addOnSuccessListener { result ->
+                val uid = result.user?.uid
+                if (uid == null) onError("Community sign-in failed.") else ready(uid)
+            }
             .addOnFailureListener { onError("Community sign-in failed: ${it.localizedMessage ?: "try again"}") }
     }
 
