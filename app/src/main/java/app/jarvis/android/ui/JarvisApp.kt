@@ -63,6 +63,7 @@ fun JarvisApp(assistant: AssistantViewModel) {
     var onboarded by rememberSaveable { mutableStateOf(assistant.onboarded) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var canOverlay by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    CommunityMonitor(enabled = onboarded)
 
     LifecycleResumeEffect(Unit) {
         canOverlay = Settings.canDrawOverlays(context)
