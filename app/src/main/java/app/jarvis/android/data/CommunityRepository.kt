@@ -46,7 +46,8 @@ object CommunityRepository {
                         snapshot?.documentChanges?.filter { it.type == com.google.firebase.firestore.DocumentChange.Type.ADDED }?.forEach { change ->
                             val id = change.document.id
                             val caller = change.document.getString("callerUsername") ?: "a JARVIS user"
-                            if (announced.add(id)) onIncoming(id, caller)
+                            val expiry = change.document.getTimestamp("expiresAt")?.toDate()?.time ?: 0L
+                            if (expiry > System.currentTimeMillis() && announced.add(id)) onIncoming(id, caller)
                         }
                     }
                 }
