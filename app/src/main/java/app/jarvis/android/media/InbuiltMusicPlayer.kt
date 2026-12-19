@@ -32,12 +32,22 @@ import java.net.URLEncoder
  */
 object InbuiltMusicPlayer {
     data class Track(val title: String, val artist: String, val streamUrl: String)
+    enum class RepeatMode { Off, All, One }
 
     @Volatile var currentTrack: Track? = null
         private set
-
+    @Volatile var playlist: List<Track> = emptyList()
+        private set
+    @Volatile var currentIndex: Int = -1
+        private set
+    @Volatile var repeatMode: RepeatMode = RepeatMode.All
+        private set
     @Volatile var isPlaying: Boolean = false
         private set
+
+    fun setLoop(enabled: Boolean) {
+        repeatMode = if (enabled) RepeatMode.All else RepeatMode.Off
+    }
 
     private var player: MediaPlayer? = null
     private var appContext: Context? = null
@@ -55,11 +65,11 @@ object InbuiltMusicPlayer {
 
     suspend fun searchAndPlay(context: Context, http: OkHttpClient, query: String): Result<Track> {
         appContext = context.applicationContext
-        val track = findOnlineTrack(http, query)
-            ?: return Result.failure(IllegalStateException("No online stream found for \"$query\"."))
-        return withContext(Dispatchers.Main) {
-            playTrack(context.applicationContext, track)
-        }
+        val tracks = findOnlineTracks(http, query).distinctBy { it.streamUrl }.take(20)
+        if (tracks.isEmpty()) return Result.failure(IllegalStateException("No online stream found for the requested song."))
+        playlist = tracks
+        currentIndex = 0
+        return withContext(Dispatchers.Main) { playTrackAt(context.applicationContext, 0) }
     }
 
     fun pause(): Boolean {
@@ -82,9 +92,38 @@ object InbuiltMusicPlayer {
         return false
     }
 
+    fun next(): Boolean {
+        if (playlist.isEmpty()) return false
+        val nextIndex = currentIndex + 1
+        if (nextIndex >= playlist.size && repeatMode != RepeatMode.All) return false
+        val target = if (nextIndex >= playlist.size) 0 else nextIndex
+        appContext?.let { playTrackAt(it, target) }
+        return true
+    }
+
+    fun previous(): Boolean {
+        if (playlist.isEmpty()) return false
+        val target = if (currentIndex <= 0) playlist.lastIndex else currentIndex - 1
+        appContext?.let { playTrackAt(it, target) }
+        return true
+    }
+
+    private fun advanceAfterCompletion() {
+        when (repeatMode) {
+            RepeatMode.One -> appContext?.let { playTrackAt(it, currentIndex) }
+            RepeatMode.All -> next()
+            RepeatMode.Off -> if (currentIndex < playlist.lastIndex) next() else {
+                isPlaying = false
+                appContext?.let(::stopForegroundService)
+            }
+        }
+    }
+
     fun stop(): Boolean {
         val hadTrack = currentTrack != null || player != null
         releasePlayer()
+        playlist = emptyList()
+        currentIndex = -1
         currentTrack = null
         isPlaying = false
         appContext?.let {
@@ -94,121 +133,93 @@ object InbuiltMusicPlayer {
         return hadTrack
     }
 
-    private suspend fun findOnlineTrack(http: OkHttpClient, query: String): Track? = withContext(Dispatchers.IO) {
+    private suspend fun findOnlineTracks(http: OkHttpClient, query: String): List<Track> = withContext(Dispatchers.IO) {
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
         val endpoints = listOf(
-            "https://saavn.dev/api/search/songs?query=$encoded&limit=5",
-            "https://jiosaavn-api-privatecvc2.vercel.app/search/songs?query=$encoded",
+            "https://saavn.dev/api/search/songs?query=$encoded&limit=20",
+            "https://jiosaavn-api-privatecvc2.vercel.app/search/songs?query=$encoded&limit=20",
         )
         for (url in endpoints) {
             val found = runCatching {
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36")
-                    .build()
+                val req = Request.Builder().url(url)
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36").build()
                 http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    parseSaavnTrack(resp.body?.string().orEmpty())
+                    if (resp.isSuccessful) parseSaavnTracks(resp.body?.string().orEmpty()) else emptyList()
                 }
-            }.getOrNull()
-            if (found != null) return@withContext found
+            }.getOrDefault(emptyList())
+            if (found.isNotEmpty()) return@withContext found
         }
 
-        // iTunes provides previews if both JioSaavn mirrors are unavailable.
         val itunes = runCatching {
-            val req = Request.Builder()
-                .url("https://itunes.apple.com/search?term=$encoded&media=music&limit=3")
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 13)")
-                .build()
+            val req = Request.Builder().url("https://itunes.apple.com/search?term=$encoded&media=music&limit=20")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 13)").build()
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val results = JSONObject(resp.body?.string().orEmpty()).optJSONArray("results") ?: return@use null
-                var match: Track? = null
-                for (i in 0 until results.length()) {
-                    val item = results.optJSONObject(i) ?: continue
-                    val stream = item.optString("previewUrl")
-                    val title = item.optString("trackName")
-                    val artist = item.optString("artistName")
-                    if (title.isNotEmpty() && stream.startsWith("http")) {
-                        if (match == null) match = Track(title = title, artist = artist, streamUrl = stream)
+                if (!resp.isSuccessful) emptyList() else {
+                    val results = JSONObject(resp.body?.string().orEmpty()).optJSONArray("results")
+                    (0 until (results?.length() ?: 0)).mapNotNull { i ->
+                        val item = results?.optJSONObject(i) ?: return@mapNotNull null
+                        val stream = item.optString("previewUrl")
+                        val title = item.optString("trackName")
+                        if (title.isBlank() || !stream.startsWith("http")) null
+                        else Track(title, item.optString("artistName"), stream)
                     }
                 }
-                match
             }
-        }.getOrNull()
-        if (itunes != null) return@withContext itunes
+        }.getOrDefault(emptyList())
+        if (itunes.isNotEmpty()) return@withContext itunes
 
-        // Deezer is a final artist-independent fallback; its public search accepts title fragments.
         runCatching {
-            val req = Request.Builder()
-                .url("https://api.deezer.com/search?q=$encoded&limit=5")
-                .header("User-Agent", "JARVIS Android")
-                .build()
+            val req = Request.Builder().url("https://api.deezer.com/search?q=$encoded&limit=20")
+                .header("User-Agent", "JARVIS Android").build()
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val results = JSONObject(resp.body?.string().orEmpty()).optJSONArray("data") ?: return@use null
-                for (i in 0 until results.length()) {
-                    val item = results.optJSONObject(i) ?: continue
-                    val title = item.optString("title")
-                    val artist = item.optJSONObject("artist")?.optString("name").orEmpty()
-                    val preview = item.optString("preview")
-                    if (title.isNotBlank() && preview.startsWith("http")) {
-                        return@withContext Track(title, artist, preview)
+                if (!resp.isSuccessful) emptyList() else {
+                    val results = JSONObject(resp.body?.string().orEmpty()).optJSONArray("data")
+                    (0 until (results?.length() ?: 0)).mapNotNull { i ->
+                        val item = results?.optJSONObject(i) ?: return@mapNotNull null
+                        val title = item.optString("title")
+                        val preview = item.optString("preview")
+                        if (title.isBlank() || !preview.startsWith("http")) null
+                        else Track(title, item.optJSONObject("artist")?.optString("name").orEmpty(), preview)
                     }
                 }
-                null
             }
-        }.getOrNull()
+        }.getOrDefault(emptyList())
     }
 
-    private fun parseSaavnTrack(jsonStr: String): Track? {
-        val root = JSONObject(jsonStr)
-        val data = root.optJSONObject("data") ?: return null
-        val results = data.optJSONArray("results") ?: return null
-        for (i in 0 until results.length()) {
-            val item = results.optJSONObject(i) ?: continue
+    private fun parseSaavnTracks(jsonStr: String): List<Track> {
+        val data = JSONObject(jsonStr).optJSONObject("data") ?: return emptyList()
+        val results = data.optJSONArray("results") ?: return emptyList()
+        return (0 until results.length()).mapNotNull { i ->
+            val item = results.optJSONObject(i) ?: return@mapNotNull null
             val title = item.optString("name").ifEmpty { item.optString("title") }
-                .replace("&quot;", "\"")
-                .replace("&amp;", "&")
-                .trim()
-            val primaryArtists = item.optJSONObject("artists")
-                ?.optJSONArray("primary")
-                ?.let { arr ->
-                    (0 until arr.length())
-                        .mapNotNull { arr.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotEmpty() } }
-                        .joinToString(", ")
-                }
-                .orEmpty()
-                .ifEmpty { item.optString("primaryArtists") }
-            val downloads = item.optJSONArray("downloadUrl") ?: continue
-            var bestUrl = ""
-            for (j in downloads.length() - 1 downTo 0) {
-                val link = downloads.optJSONObject(j)?.optString("url")
-                    ?.ifEmpty { downloads.optJSONObject(j)?.optString("link") }
-                    .orEmpty()
-                if (link.startsWith("http")) {
-                    bestUrl = link
-                    break
-                }
-            }
-            if (title.isNotEmpty() && bestUrl.isNotEmpty()) {
-                return Track(title = title, artist = primaryArtists, streamUrl = bestUrl)
-            }
+                .replace("&quot;", "\"").replace("&amp;", "&").trim()
+            val artist = item.optJSONObject("artists")?.optJSONArray("primary")?.let { arr ->
+                (0 until arr.length()).mapNotNull { j ->
+                    arr.optJSONObject(j)?.optString("name")?.takeIf { it.isNotEmpty() }
+                }.joinToString(", ")
+            }.orEmpty().ifEmpty { item.optString("primaryArtists") }
+            val downloads = item.optJSONArray("downloadUrl") ?: return@mapNotNull null
+            val stream = (downloads.length() - 1 downTo 0).firstNotNullOfOrNull { j ->
+                downloads.optJSONObject(j)?.let { it.optString("url").ifEmpty { it.optString("link") } }
+                    ?.takeIf { it.startsWith("http") }
+            }.orEmpty()
+            if (title.isBlank() || stream.isBlank()) null else Track(title, artist, stream)
         }
-        return null
     }
 
-    private fun playTrack(context: Context, track: Track): Result<Track> = runCatching {
+    private fun playTrackAt(context: Context, index: Int): Result<Track> = runCatching {
+        val track = playlist.getOrNull(index) ?: error("Track not found in playlist.")
         appContext = context.applicationContext
+        currentIndex = index
+        currentTrack = track
+        isPlaying = false
         releasePlayer()
         requestFocus(context)
         val mp = MediaPlayer().apply {
             setWakeMode(context, PowerManager.PARTIAL_WAKE_LOCK)
             setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .build(),
+                AudioAttributes.Builder().setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .setUsage(AudioAttributes.USAGE_MEDIA).build(),
             )
             setDataSource(track.streamUrl)
             setOnPreparedListener {
@@ -216,22 +227,19 @@ object InbuiltMusicPlayer {
                 this@InbuiltMusicPlayer.isPlaying = true
                 this@InbuiltMusicPlayer.currentTrack = track
                 startForegroundService(context)
-                Diag.i("music: playing inbuilt '${track.title}'")
+                Diag.i("music: playing queue ${index + 1}/${playlist.size} '${track.title}'")
             }
-            setOnCompletionListener {
-                this@InbuiltMusicPlayer.isPlaying = false
-                stopForegroundService(context)
-            }
+            setOnCompletionListener { advanceAfterCompletion() }
             setOnErrorListener { _, what, extra ->
-                Diag.w("music: player error ($what/$extra)")
+                Diag.w("music: player error ($what/$extra), skipping track")
                 this@InbuiltMusicPlayer.isPlaying = false
-                stopForegroundService(context)
+                if (index < playlist.lastIndex || repeatMode == RepeatMode.All) next()
+                else stopForegroundService(context)
                 true
             }
             prepareAsync()
         }
         player = mp
-        currentTrack = track
         track
     }
 
