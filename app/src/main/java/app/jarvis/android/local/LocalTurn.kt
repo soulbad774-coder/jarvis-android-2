@@ -371,6 +371,8 @@ class LocalTurn private constructor(private val context: Context) {
 
     private fun hourNow() = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
 
+    fun stop(reason: String) { if (active) { Diag.i("local: stopped ($reason)"); finish() } }
+
     private fun finish() {
         main.removeCallbacks(expire)
         listener.close()
