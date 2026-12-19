@@ -131,8 +131,13 @@ class LocalTurn private constructor(private val context: Context) {
         voice.notice(text)
     }
 
-    fun answerIncomingMessage(text: String) {
-        if (active) reply(LocalResult(text, followUp = true))
+    fun answerIncomingMessage(text: String, sendToGemini: Boolean = true) {
+        if (!active) return
+        if (sendToGemini) {
+            handOff(text)
+        } else {
+            reply(LocalResult(text, followUp = true))
+        }
     }
 
     /**
