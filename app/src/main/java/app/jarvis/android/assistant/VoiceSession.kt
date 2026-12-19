@@ -346,16 +346,26 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
 
     private fun onMicChunk(raw: ByteArray) {
         val pcm = talkOver.clean(raw)
-        // Without headphones the mic would hear the reply and answer itself.
-        val echoRisk = settings.halfDuplex && !headphonesConnected(app)
-        if (echoRisk && speaker.isAudible()) {
-            // Talking over a reply is off: the mic stays muted until the reply ends ("stop" still works after).
-            mutedChunks++
-            return
-        }
         val level = pcmLevel(pcm)
         _level.value = loudness(level)
         if (level > loudest) loudest = level
+
+        // Detect speech over the assistant using echo-cancelled mic audio.
+        // TalkOver buffers a few chunks so the user's first syllable is retained.
+        if (speaker.isAudible(tailMs = 120) && settings.halfDuplex && !headphonesConnected(app)) {
+            val speech = talkOver.duringReply(raw, pcm)
+            if (speech == null) {
+                mutedChunks++
+                return
+            }
+            Diag.i("talk-over: user speech detected; interrupting assistant")
+            droppingReply = true
+            speaker.flush()
+            client.sendAudio(speech)
+            _state.update { it.copy(phase = Phase.Listening) }
+            return
+        }
+
         if (!replyStarted && level >= VOICE_LEVEL) voiceAt = SystemClock.elapsedRealtime()
         client.sendAudio(pcm)
     }
