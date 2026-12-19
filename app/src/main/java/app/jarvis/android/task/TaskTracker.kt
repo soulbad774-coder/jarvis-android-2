@@ -33,6 +33,23 @@ object TaskTracker {
     @Volatile private var taskTurn = -1
     @Volatile private var notifyWhenDone = false
     @Volatile private var completionNotice = false
+    @Volatile private var externalPackage: String? = null
+    @Volatile private var externalLabel: String = "app"
+
+    fun watchExternalApp(packageName: String, label: String) {
+        externalPackage = packageName
+        externalLabel = label
+    }
+
+    /** Only explicit completion wording emitted by the watched app's accessibility events counts. */
+    @Synchronized fun observeExternalProgress(packageName: String, visibleText: String): String? {
+        if (externalPackage != packageName) return null
+        val text = visibleText.lowercase()
+        val completed = listOf("task completed", "task is complete", "completed successfully", "work is done", "finished working", "all tasks complete", "your task is complete").any { it in text }
+        if (!completed) return null
+        externalPackage = null
+        return externalLabel
+    }
 
     fun watchForCompletion() { notifyWhenDone = true; completionNotice = false }
     @Synchronized fun takeCompletionNotice(): Boolean = completionNotice.also { completionNotice = false }
@@ -87,6 +104,7 @@ object TaskTracker {
     fun clear() {
         _current.value = null
         completionNotice = false
+        externalPackage = null
     }
 }
 
