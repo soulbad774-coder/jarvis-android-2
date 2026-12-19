@@ -185,6 +185,7 @@ class ToolRunner(
         val watchWords = app.jarvis.android.local.HindiWords.latin(text).lowercase()
         if (listOf("tell me when", "notify me when", "jab khatam", "khatam karega", "complete ho", "finish ho", "done ho jaye").any { it in watchWords }) {
             TaskTracker.watchForCompletion()
+            if ("chatgpt" in watchWords) TaskTracker.watchExternalApp("com.openai.chatgpt", "ChatGPT")
         }
         trust.userSpoke()
         if (text.isNotBlank()) loops.reset()
