@@ -390,6 +390,7 @@ class LocalTurn private constructor(private val context: Context) {
 
     private fun say(reply: String) {
         _phase.value = LocalPhase.Speaking
+        ActiveIndicator.setCaption(context, reply)
         if (!voice.reply(reply)) {
             Diag.w("local: no voice for the reply")
             finish()
