@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 enum class TaskState { Understanding, Planning, AwaitingConfirmation, Executing, WaitingForYou, Completed, Failed }
 
@@ -33,22 +34,21 @@ object TaskTracker {
     @Volatile private var taskTurn = -1
     @Volatile private var notifyWhenDone = false
     @Volatile private var completionNotice = false
-    @Volatile private var externalPackage: String? = null
-    @Volatile private var externalLabel: String = "app"
+    private val externalApps = ConcurrentHashMap<String, String>()
 
+    /** Watch any installed app selected by package name; multiple apps may be watched at once. */
     fun watchExternalApp(packageName: String, label: String) {
-        externalPackage = packageName
-        externalLabel = label
+        if (packageName.isNotBlank()) externalApps[packageName] = label
     }
 
     /** Only explicit completion wording emitted by the watched app's accessibility events counts. */
     @Synchronized fun observeExternalProgress(packageName: String, visibleText: String): String? {
-        if (externalPackage != packageName) return null
+        val label = externalApps[packageName] ?: return null
         val text = visibleText.lowercase()
         val completed = listOf("task completed", "task is complete", "completed successfully", "work is done", "finished working", "all tasks complete", "your task is complete").any { it in text }
         if (!completed) return null
-        externalPackage = null
-        return externalLabel
+        externalApps.remove(packageName)
+        return label
     }
 
     fun watchForCompletion() { notifyWhenDone = true; completionNotice = false }
@@ -84,7 +84,7 @@ object TaskTracker {
         }
         task.copy(state = state, steps = steps, detail = detail)
     }.also {
-        if (tool == "open_app" && externalPackage != null) {
+        if (tool == "open_app" && externalApps.isNotEmpty()) {
             notifyWhenDone = false
         } else if (_current.value?.state == TaskState.Completed && notifyWhenDone) {
             notifyWhenDone = false
@@ -106,7 +106,7 @@ object TaskTracker {
     fun clear() {
         _current.value = null
         completionNotice = false
-        externalPackage = null
+        externalApps.clear()
     }
 }
 
