@@ -116,10 +116,19 @@ object CommunityRepository {
         call("setCommunityContactPermission", mapOf("username" to username), onSuccess, onError)
 
     fun block(user: String, onSuccess: () -> Unit, onError: (String) -> Unit) =
-        call("blockCommunityUser", mapOf("user" to user), onSuccess, onError)
+        callStatus("blockCommunityUser", mapOf("user" to user), onSuccess, onError)
 
     fun unblock(user: String, onSuccess: () -> Unit, onError: (String) -> Unit) =
-        call("unblockCommunityUser", mapOf("user" to user), onSuccess, onError)
+        callStatus("unblockCommunityUser", mapOf("user" to user), onSuccess, onError)
+
+    private fun callStatus(name: String, data: Map<String, Any>, onSuccess: () -> Unit, onError: (String) -> Unit) {
+        FirebaseFunctions.getInstance().getHttpsCallable(name).call(data)
+            .addOnSuccessListener { result ->
+                val status = (result.data as? Map<*, *>)?.get("status") as? String
+                if (status == "ok") onSuccess() else onError("User unavailable")
+            }
+            .addOnFailureListener { onError(it.localizedMessage ?: "Community request failed.") }
+    }
 
     fun requestFriend(username: String, onSuccess: () -> Unit, onError: (String) -> Unit) =
         call("requestCommunityFriend", mapOf("username" to username), onSuccess, onError)
