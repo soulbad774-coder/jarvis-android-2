@@ -106,9 +106,7 @@ fun BriefingSection() {
             }
         }
     }
-}   }
 }
-
 
 private fun loadInstalledApps(context: android.content.Context): List<Pair<String, String>> {
     val pm = context.packageManager
