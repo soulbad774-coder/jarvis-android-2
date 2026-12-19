@@ -99,7 +99,10 @@ exports.setCommunityPrivacy = onCall(async (request) => {
   if (!["Everyone", "Friends", "Allowlist", "Nobody"].includes(mode)) {
     throw new HttpsError("invalid-argument", "Invalid privacy mode.");
   }
-  await privateId(auth.uid).set({ privacyMode: mode, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+  const profileRef = privateId(auth.uid);
+  const profile = await profileRef.get();
+  if (!profile.exists) throw new HttpsError("failed-precondition", "Register a Community username first.");
+  await profileRef.update({ privacyMode: mode, updatedAt: FieldValue.serverTimestamp() });
   return { status: "ok" };
 });
 
@@ -107,8 +110,11 @@ exports.setCommunityContactPermission = onCall(async (request) => {
   const auth = requireAuth(request);
   const targetUsername = cleanUsername(request.data && request.data.username);
   if (!validUsername(targetUsername)) throw new HttpsError("invalid-argument", "Invalid username.");
-  const targetSnap = await db.collection("usernames").doc(targetUsername).get();
-  if (!targetSnap.exists || targetSnap.data().uid === auth.uid) return unavailable();
+  const [ownerProfile, targetSnap] = await Promise.all([
+    privateId(auth.uid).get(),
+    db.collection("usernames").doc(targetUsername).get()
+  ]);
+  if (!ownerProfile.exists || !targetSnap.exists || targetSnap.data().uid === auth.uid) return unavailable();
   const targetUid = targetSnap.data().uid;
   const ref = privateId(auth.uid).collection("allowedCallers").doc(targetUid);
   await ref.set({ createdAt: FieldValue.serverTimestamp() });
