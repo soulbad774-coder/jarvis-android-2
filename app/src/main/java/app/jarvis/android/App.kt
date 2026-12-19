@@ -12,5 +12,6 @@ class App : Application() {
         // Ads and billing (Play build) and statistics: failures here never stop anything else.
         runCatching { app.jarvis.android.store.Store.start(this) }
         runCatching { app.jarvis.android.data.UsageStats.applyConsent(this) }
+        runCatching { app.jarvis.android.media.InbuiltMusicPlayer.setLoop(app.jarvis.android.data.Settings(this).musicLoop) }
     }
 }
