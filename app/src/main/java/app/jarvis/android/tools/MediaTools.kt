@@ -67,8 +67,8 @@ object MediaTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Controls playback (inbuilt JARVIS music or system media): play, pause, stop, next or previous. Works on lock screen too.",
-            Schema.string("action", "Which control.", required = true, choices = ACTIONS.keys.toList()),
+            "Controls playback (inbuilt JARVIS music or system media): play, pause, stop, next, previous, loop_on or loop_off. Works on lock screen too.",
+            Schema.string("action", "Which control.", required = true, choices = ACTIONS.keys.toList() + listOf("loop_on", "loop_off")),
         )
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
@@ -78,6 +78,10 @@ object MediaTools {
                     "pause" -> if (InbuiltMusicPlayer.pause()) return Results.done("Paused.")
                     "play" -> if (InbuiltMusicPlayer.resume()) return Results.done("Playing.")
                     "stop" -> if (InbuiltMusicPlayer.stop()) return Results.done("Stopped.")
+                    "next" -> if (InbuiltMusicPlayer.next()) return Results.done("Next track.")
+                    "previous" -> if (InbuiltMusicPlayer.previous()) return Results.done("Previous track.")
+                    "loop_on" -> { InbuiltMusicPlayer.setLoop(true); return Results.done("Playlist repeat is on.") }
+                    "loop_off" -> { InbuiltMusicPlayer.setLoop(false); return Results.done("Playlist repeat is off.") }
                 }
             }
             val code = ACTIONS[action]
