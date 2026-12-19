@@ -201,19 +201,27 @@ class ToolRunner(
         phoneCommand(heard.toString())
     }
 
-    /** Persist a local Community block. Remote callers still require server-side enforcement. */
+    /** Explicit voice command: "Jarvis, block username/1234". Numeric IDs are never persisted on-device. */
     private fun blockCommunityUser(spoken: String) {
         val normalized = app.jarvis.android.local.HindiWords.latin(spoken).trim()
-        val match = Regex("(?i)(?:jarvis\\s+)?block\\s+(@?[a-z0-9_]{3,20}|[0-9]{4})").find(normalized) ?: return
+            .replace(Regex("^[,!?]+|[,!?]+$"), "")
+        val match = Regex("(?i)^(?:jarvis\\s+)?block\\s+(@?[a-z0-9_]{3,20}|[0-9]{4})$").find(normalized) ?: return
         val target = match.groupValues[1].removePrefix("@").lowercase()
-        val key = if (target.matches(Regex("[0-9]{4}"))) "id:$target" else target
-        val community = CommunitySettings(context)
-        community.blockedUsers = community.blockedUsers + key
+        if (!target.matches(Regex("[0-9]{4}"))) {
+            val community = CommunitySettings(context)
+            community.blockedUsers = community.blockedUsers + target
+        }
         runCatching {
-            CommunityRepository.block(target, {}, { Diag.w("community: server block failed: $it") })
-        }.onFailure { Diag.w("community: server block unavailable: ${it.javaClass.simpleName}") }
-        note("Okay, $target is blocked on this phone. I will sync the block when Community is connected.")
-        Diag.i("community: local blocklist updated")
+            CommunityRepository.block(
+                target,
+                { note("Okay, $target is blocked.") },
+                { note("I couldn't confirm the block with the Community server. Please try again.") },
+            )
+        }.onFailure {
+            note(if (target.matches(Regex("[0-9]{4}")) ) "The private ID could not be checked because Community is offline." else "The user is blocked on this phone; server sync is unavailable.")
+            Diag.w("community: server block unavailable: ${it.javaClass.simpleName}")
+        }
+        Diag.i("community: explicit block command processed")
     }
 
     /** Resolve the app named in the user's request from all installed launcher apps; if unnamed, watch the current foreground app. */
