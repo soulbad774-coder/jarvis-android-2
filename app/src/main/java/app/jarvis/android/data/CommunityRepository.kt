@@ -23,6 +23,7 @@ object CommunityRepository {
         onReady: () -> Unit,
         onIncoming: (requestId: String, callerUsername: String) -> Unit,
         onAbuse: (callerUsername: String) -> Unit,
+        onFriendRequest: (callerUid: String, callerUsername: String) -> Unit,
         onError: (String) -> Unit,
     ) {
         if (FirebaseApp.getApps(context).isEmpty()) {
