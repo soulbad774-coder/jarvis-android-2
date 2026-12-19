@@ -178,6 +178,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
         if (wanted && lastActivity > startedAt) UsageStats.geminiDone(app, reason, SystemClock.elapsedRealtime() - startedAt)
         wanted = false
         ActiveIndicator.setListening(false)
+        ActiveIndicator.setCaption(app, "")
         VoiceService.stop(app)
         musicPause.resume()
         tools.reset()
@@ -310,6 +311,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
                     if (wanted && _state.value.phase == Phase.Speaking) {
                         _state.update { it.copy(phase = Phase.Listening) }
                     }
+                    ActiveIndicator.setCaption(app, "")
                     if (wanted) { tools.openPending(); tools.afterTurn() }
                 }
             }
@@ -345,6 +347,7 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
     }
 
     private fun onMicChunk(raw: ByteArray) {
+        if (ActiveIndicator.isMicMuted) return
         val pcm = talkOver.clean(raw)
         val level = pcmLevel(pcm)
         _level.value = loudness(level)
@@ -352,7 +355,17 @@ class VoiceSession private constructor(private val app: Application) : LiveClien
 
         // Detect speech over the assistant using echo-cancelled mic audio.
         // TalkOver buffers a few chunks so the user's first syllable is retained.
-        if (speaker.isAudible(tailMs = 120) && !headphonesConnected(app)) {
+        if (speaker.isAudible(tailMs = 120)) {
+            if (headphonesConnected(app)) {
+                if (level >= VOICE_LEVEL) {
+                    Diag.i("talk-over: headphone voice detected; interrupting assistant")
+                    droppingReply = true
+                    speaker.flush()
+                    client.sendAudio(pcm)
+                    _state.update { it.copy(phase = Phase.Listening) }
+                } else mutedChunks++
+                return
+            }
             val speech = talkOver.duringReply(raw, pcm)
             if (speech == null) {
                 mutedChunks++
