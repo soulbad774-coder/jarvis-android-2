@@ -15,6 +15,7 @@ import java.util.concurrent.ConcurrentHashMap
 object CommunityRepository {
     private var callsListener: ListenerRegistration? = null
     private var abuseListener: ListenerRegistration? = null
+    private var friendListener: ListenerRegistration? = null
     private val announced = ConcurrentHashMap.newKeySet<String>()
 
     fun start(
@@ -33,6 +34,7 @@ object CommunityRepository {
             val db = FirebaseFirestore.getInstance()
             callsListener?.remove()
             abuseListener?.remove()
+            friendListener?.remove()
             callsListener = db.collection("callRequests")
                 .whereEqualTo("receiverUid", uid)
                 .whereEqualTo("status", "ringing")
@@ -45,6 +47,12 @@ object CommunityRepository {
                             val caller = change.document.getString("callerUsername") ?: "a JARVIS user"
                             if (announced.add(id)) onIncoming(id, caller)
                         }
+                    }
+                }
+            friendListener = db.collection("users").document(uid).collection("friendRequests")
+                .addSnapshotListener { snapshot, error ->
+                    if (error == null) snapshot?.documentChanges?.filter { it.type == com.google.firebase.firestore.DocumentChange.Type.ADDED }?.forEach { change ->
+                        onFriendRequest(change.document.id, change.document.getString("callerUsername") ?: "a JARVIS user")
                     }
                 }
             abuseListener = db.collection("users").document(uid).collection("abuseAlerts")
@@ -108,11 +116,22 @@ object CommunityRepository {
     fun block(user: String, onSuccess: () -> Unit, onError: (String) -> Unit) =
         call("blockCommunityUser", mapOf("user" to user), onSuccess, onError)
 
+    fun unblock(user: String, onSuccess: () -> Unit, onError: (String) -> Unit) =
+        call("unblockCommunityUser", mapOf("user" to user), onSuccess, onError)
+
+    fun requestFriend(username: String, onSuccess: () -> Unit, onError: (String) -> Unit) =
+        call("requestCommunityFriend", mapOf("username" to username), onSuccess, onError)
+
+    fun respondFriend(callerUid: String, accept: Boolean, onSuccess: () -> Unit, onError: (String) -> Unit) =
+        call("respondCommunityFriendRequest", mapOf("callerUid" to callerUid, "accept" to accept), onSuccess, onError)
+
     fun stop() {
         callsListener?.remove()
         abuseListener?.remove()
+        friendListener?.remove()
         callsListener = null
         abuseListener = null
+        friendListener = null
     }
 
     private fun call(name: String, data: Map<String, Any>, onSuccess: () -> Unit, onError: (String) -> Unit) {
