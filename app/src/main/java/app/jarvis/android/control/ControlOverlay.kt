@@ -50,6 +50,7 @@ class ControlOverlay(private val service: AccessibilityService) {
     fun showActive() = Unit
 
     private var listening: View? = null
+    private val hideListening = Runnable { remove(listening); listening = null }
 
     /**
      * The hands-free listening sign while JARVIS hears a command, as chosen in Settings: a small
@@ -57,6 +58,7 @@ class ControlOverlay(private val service: AccessibilityService) {
      * it is not part of any numbered target list.
      */
     fun showListening(on: Boolean, text: String = "Listening… say a command") = main.post {
+        main.removeCallbacks(hideListening)
         remove(listening)
         listening = null
         if (!on) return@post
@@ -99,6 +101,7 @@ class ControlOverlay(private val service: AccessibilityService) {
                 y = if (big) 120 else 60
             }
             runCatching { windows.addView(pill, params) }.onFailure { Diag.w("control: listening pill failed") }
+            main.postDelayed(hideListening, 3_000L)
         }
     }
 
@@ -205,6 +208,7 @@ class ControlOverlay(private val service: AccessibilityService) {
     }
 
     fun hideAll() = main.post {
+        main.removeCallbacks(hideListening)
         remove(strip)
         remove(card)
         remove(listening)
