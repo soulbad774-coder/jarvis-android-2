@@ -46,6 +46,7 @@ import app.jarvis.android.task.Task
 private enum class Tab(val label: String, val icon: ImageVector) {
     Home("Home", Icons.Filled.Home),
     Automations("Automations", Icons.Filled.Star),
+    Community("Community", Icons.Filled.Star),
     Activity("Activity", Icons.Filled.List),
     Settings("Settings", Icons.Filled.Settings),
 }
@@ -160,6 +161,7 @@ private fun Content(
                     favourites = remember(activity.size) { assistant.favourites() },
                 )
                 Tab.Automations -> AutomationsScreen()
+                Tab.Community -> CommunityScreen()
                 Tab.Activity -> ActivityScreen(
                     activity,
                     assistant::clearActivity,
