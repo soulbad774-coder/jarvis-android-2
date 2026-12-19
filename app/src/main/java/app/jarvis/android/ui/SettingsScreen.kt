@@ -28,11 +28,15 @@ import app.jarvis.android.Branding
 import app.jarvis.android.assistant.AssistantViewModel
 import app.jarvis.android.data.Settings as AppSettings
 import app.jarvis.android.memory.MemoryStore
+import app.jarvis.android.media.InbuiltMusicPlayer
 
 @Composable
 fun SettingsScreen(assistant: AssistantViewModel) {
     val context = LocalContext.current
     var batteryExempt by remember { mutableStateOf(assistant.batteryExempt) }
+    val prefs = remember { AppSettings(context) }
+    var musicLoop by remember { mutableStateOf(prefs.musicLoop) }
+    var overlayCaptions by remember { mutableStateOf(prefs.overlayCaptions) }
     LifecycleResumeEffect(Unit) {
         batteryExempt = assistant.batteryExempt
         onPauseOrDispose { }
@@ -72,6 +76,26 @@ fun SettingsScreen(assistant: AssistantViewModel) {
         VoiceControlSection()
 
         BriefingSection()
+
+        Section("Music and floating orb") {
+            SwitchRow(
+                "Loop full playlist",
+                "Automatically play the next song and restart the playlist after the last track.",
+                musicLoop,
+            ) {
+                musicLoop = it
+                prefs.musicLoop = it
+                InbuiltMusicPlayer.setLoop(it)
+            }
+            SwitchRow(
+                "Floating orb captions",
+                "Show the assistant's latest spoken words beneath the floating orb.",
+                overlayCaptions,
+            ) {
+                overlayCaptions = it
+                prefs.overlayCaptions = it
+            }
+        }
 
         Section("Permissions") {
             ControlCard(Modifier.padding(vertical = 8.dp), showWhenOn = true)
