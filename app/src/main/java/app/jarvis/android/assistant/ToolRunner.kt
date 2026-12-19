@@ -153,6 +153,9 @@ class ToolRunner(
                 if (tool != null && response.optString("code") != "duplicate") {
                     val handover = capability?.handover.orEmpty().takeIf { status == "done" || status == "needs_user_tap" }.orEmpty()
                     TaskTracker.result(call.name, status, handover)
+                    if (TaskTracker.takeCompletionNotice()) {
+                        note("Boss, the task JARVIS was monitoring has completed successfully.")
+                    }
                 }
                 val outcome = if (capability?.finish == Finish.User && status == "done") "Opened; you finish it." else ActivityLog.statusLabel(status)
                 ActivityLog.add(ActivityLog.Entry(capability?.title ?: ActivityLog.toolLabel(call.name), outcome, local = false))
