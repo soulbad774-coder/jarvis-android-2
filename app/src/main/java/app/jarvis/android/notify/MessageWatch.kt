@@ -48,6 +48,8 @@ object MessageWatch {
     /** Called by [NotificationWatch] for every new notification. */
     fun posted(context: Context, n: Seen) {
         if (n.packageName == context.packageName) return
+        val settings = app.jarvis.android.data.Settings(context)
+        if (!settings.messageWatchOn || n.packageName !in settings.messageWatchApps) return
         val kind = Triage.classify(n).kind
         val isMessage = kind == Triage.Kind.Mail ||
             (kind == Triage.Kind.Needs &&
