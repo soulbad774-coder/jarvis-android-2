@@ -110,7 +110,7 @@ exports.setCommunityContactPermission = onCall(async (request) => {
   const targetSnap = await db.collection("usernames").doc(targetUsername).get();
   if (!targetSnap.exists || targetSnap.data().uid === auth.uid) return unavailable();
   const targetUid = targetSnap.data().uid;
-  const ref = privateId(targetUid).collection("allowedCallers").doc(auth.uid);
+  const ref = privateId(auth.uid).collection("allowedCallers").doc(targetUid);
   await ref.set({ createdAt: FieldValue.serverTimestamp() });
   return { status: "ok" };
 });
