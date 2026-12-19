@@ -61,8 +61,8 @@ class ActiveIndicator(private val context: Context) {
         val windows = winContext.getSystemService(WindowManager::class.java) ?: return
 
         val density = appContext.resources.displayMetrics.density
-        val width = (104 * density).toInt()
-        val height = (132 * density).toInt()
+        val width = (62 * density).toInt()
+        val height = (92 * density).toInt()
         val slop = 8 * density
         val bubble = JarvisCircularOrbView(winContext)
 
@@ -104,7 +104,7 @@ class ActiveIndicator(private val context: Context) {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) triggerBackgroundListen()
+                    if (!moved) { if (!bubble.handleTap(event.x, event.y) && !isMicMuted) triggerBackgroundListen() }
                     true
                 }
                 else -> false
@@ -140,6 +140,7 @@ class ActiveIndicator(private val context: Context) {
     private class JarvisCircularOrbView(context: Context) : View(context) {
         private val orbBitmap = android.graphics.BitmapFactory.decodeResource(resources, app.jarvis.android.R.drawable.orb2)
         @Volatile private var captionText: String = ""
+        private var muteMenuOpen = false
         private var phase = 0f
         private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private val captionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -182,12 +183,37 @@ class ActiveIndicator(private val context: Context) {
             val dst = RectF(left, top, left + drawW, top + drawH)
             canvas.drawBitmap(orbBitmap, null, dst, imagePaint)
 
+            if (muteMenuOpen) {
+                val d = resources.displayMetrics.density
+                val cx = width - 17f * d
+                val cy = height - 17f * d
+                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (isMicMuted) Color.rgb(190, 55, 65) else Color.rgb(18, 105, 125) }
+                canvas.drawCircle(cx, cy, 11f * d, p)
+                captionPaint.textSize = 12f * d
+                canvas.drawText(if (isMicMuted) "×" else "●", cx, cy + 4f * d, captionPaint)
+                captionPaint.textSize = 10f * d
+            }
             val caption = captionText.take(72)
             if (caption.isNotBlank()) {
                 val maxTextWidth = width - 8f * density
                 val fitted = if (captionPaint.measureText(caption) > maxTextWidth) caption.take(34).trimEnd() + "…" else caption
                 canvas.drawText(fitted, width / 2f, height - 5f * density, captionPaint)
             }
+        }
+
+        fun handleTap(x: Float, y: Float): Boolean {
+            val d = resources.displayMetrics.density
+            if (muteMenuOpen && x >= width - 31f * d && y >= height - 31f * d) {
+                setMicMuted(!isMicMuted)
+                if (isMicMuted) {
+                    VoiceSession.get(context).stop("microphone muted")
+                    LocalTurn.get(context).stop("microphone muted")
+                }
+                return true
+            }
+            muteMenuOpen = !muteMenuOpen
+            invalidate()
+            return false
         }
 
         fun setCaption(value: String) {
@@ -209,6 +235,8 @@ class ActiveIndicator(private val context: Context) {
     companion object {
         @Volatile private var activeView: View? = null
         @Volatile private var activeWindowManager: WindowManager? = null
+        @Volatile var isMicMuted: Boolean = false
+            private set
         @Volatile var isListening: Boolean = false
             private set
         private var focusReq: AudioFocusRequest? = null
@@ -219,6 +247,8 @@ class ActiveIndicator(private val context: Context) {
             val enabled = runCatching { app.jarvis.android.data.Settings(context).overlayCaptions }.getOrDefault(true)
             (activeView as? JarvisCircularOrbView)?.setCaption(if (enabled) text else "")
         }
+
+        fun setMicMuted(muted: Boolean) { isMicMuted = muted; activeView?.postInvalidate() }
 
         fun setListening(listening: Boolean) {
             isListening = listening
