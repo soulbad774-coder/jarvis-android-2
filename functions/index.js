@@ -1,0 +1,222 @@
+const { onCall, HttpsError } = require("firebase-functions/v2/https");
+const { initializeApp } = require("firebase-admin/app");
+const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestore");
+const { randomInt } = require("node:crypto");
+
+initializeApp();
+const db = getFirestore();
+const RESERVED_USERNAME = "badsoul110";
+const ID_MIN = 1;
+const ID_MAX = 9999;
+const RATE_WINDOW_MS = 60_000;
+const MAX_ATTEMPTS = 3;
+const TEMP_MUTE_MS = 60_000;
+
+function requireAuth(request) {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in required.");
+  return request.auth;
+}
+function cleanUsername(value) {
+  return String(value || "").trim().replace(/^@/, "").toLowerCase();
+}
+function validUsername(value) {
+  return /^[a-z0-9_]{3,20}$/.test(value);
+}
+function unavailable() {
+  // Deliberately identical for unknown, blocked and privacy-denied recipients.
+  return { status: "unavailable", message: "User unavailable" };
+}
+function privateId(uid) {
+  return db.collection("users").doc(uid);
+}
+
+exports.registerCommunityProfile = onCall(async (request) => {
+  const auth = requireAuth(request);
+  const username = cleanUsername(request.data && request.data.username);
+  if (!validUsername(username)) throw new HttpsError("invalid-argument", "Username must be 3–20 letters, numbers or underscores.");
+  const isDeveloper = auth.token && auth.token.developer === true;
+  if (username === RESERVED_USERNAME && !isDeveloper) {
+    throw new HttpsError("already-exists", "That username is reserved.");
+  }
+  if (isDeveloper && username !== RESERVED_USERNAME) {
+    throw new HttpsError("failed-precondition", "The developer account must use @badsoul110.");
+  }
+
+  const uid = auth.uid;
+  const userRef = privateId(uid);
+  const usernameRef = db.collection("usernames").doc(username);
+  const result = await db.runTransaction(async (tx) => {
+    const [userSnap, nameSnap] = await Promise.all([tx.get(userRef), tx.get(usernameRef)]);
+    if (nameSnap.exists && nameSnap.data().uid !== uid) {
+      throw new HttpsError("already-exists", "Username is already taken.");
+    }
+    if (userSnap.exists) {
+      const current = userSnap.data();
+      if (current.username !== username) {
+        throw new HttpsError("failed-precondition", "Changing a username requires the account rename flow.");
+      }
+      return { username, registered: true };
+    }
+
+    let assignedId = "0000";
+    if (!isDeveloper) {
+      let found = false;
+      for (let i = 0; i < 40; i += 1) {
+        const candidate = String(randomInt(ID_MIN, ID_MAX + 1)).padStart(4, "0");
+        const idRef = db.collection("usersById").doc(candidate);
+        const idSnap = await tx.get(idRef);
+        if (!idSnap.exists) {
+          assignedId = candidate;
+          found = true;
+          break;
+        }
+      }
+      if (!found) throw new HttpsError("resource-exhausted", "No community IDs are currently available.");
+    } else {
+      const reserved = await tx.get(db.collection("usersById").doc("0000"));
+      if (reserved.exists && reserved.data().uid !== uid) {
+        throw new HttpsError("already-exists", "Developer routing ID is already assigned.");
+      }
+    }
+
+    tx.create(usernameRef, { uid, createdAt: FieldValue.serverTimestamp() });
+    tx.create(db.collection("usersById").doc(assignedId), { uid, createdAt: FieldValue.serverTimestamp() });
+    tx.create(userRef, {
+      username,
+      privateRoutingId: assignedId,
+      privacyMode: "Everyone",
+      createdAt: FieldValue.serverTimestamp()
+    });
+    return { username, registered: true };
+  });
+  // Never return the private numeric ID to the client.
+  return result;
+});
+
+exports.setCommunityPrivacy = onCall(async (request) => {
+  const auth = requireAuth(request);
+  const mode = String(request.data && request.data.mode || "");
+  if (!["Everyone", "Friends", "Allowlist", "Nobody"].includes(mode)) {
+    throw new HttpsError("invalid-argument", "Invalid privacy mode.");
+  }
+  await privateId(auth.uid).set({ privacyMode: mode, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+  return { status: "ok" };
+});
+
+exports.setCommunityContactPermission = onCall(async (request) => {
+  const auth = requireAuth(request);
+  const targetUsername = cleanUsername(request.data && request.data.username);
+  if (!validUsername(targetUsername)) throw new HttpsError("invalid-argument", "Invalid username.");
+  const targetSnap = await db.collection("usernames").doc(targetUsername).get();
+  if (!targetSnap.exists || targetSnap.data().uid === auth.uid) return unavailable();
+  const targetUid = targetSnap.data().uid;
+  const ref = privateId(targetUid).collection("allowedCallers").doc(auth.uid);
+  await ref.set({ createdAt: FieldValue.serverTimestamp() });
+  return { status: "ok" };
+});
+
+exports.blockCommunityUser = onCall(async (request) => {
+  const auth = requireAuth(request);
+  const raw = String(request.data && request.data.user || "").trim();
+  let targetUid = null;
+  if (/^\d{4}$/.test(raw)) {
+    const snap = await db.collection("usersById").doc(raw).get();
+    if (snap.exists) targetUid = snap.data().uid;
+  } else {
+    const username = cleanUsername(raw);
+    if (validUsername(username)) {
+      const snap = await db.collection("usernames").doc(username).get();
+      if (snap.exists) targetUid = snap.data().uid;
+    }
+  }
+  if (!targetUid || targetUid === auth.uid) return unavailable();
+  await privateId(auth.uid).collection("blockedCallers").doc(targetUid).set({
+    createdAt: FieldValue.serverTimestamp()
+  });
+  return { status: "ok" };
+});
+
+exports.requestCommunityCall = onCall(async (request) => {
+  const auth = requireAuth(request);
+  const raw = String(request.data && request.data.user || "").trim();
+  const callerRef = privateId(auth.uid);
+  const callerSnap = await callerRef.get();
+  if (!callerSnap.exists) return unavailable();
+  const caller = callerSnap.data();
+  let targetUid = null;
+  if (/^\d{4}$/.test(raw)) {
+    const target = await db.collection("usersById").doc(raw).get();
+    if (target.exists) targetUid = target.data().uid;
+  } else {
+    const username = cleanUsername(raw);
+    if (validUsername(username)) {
+      const target = await db.collection("usernames").doc(username).get();
+      if (target.exists) targetUid = target.data().uid;
+    }
+  }
+  if (!targetUid || targetUid === auth.uid) return unavailable();
+
+  const receiverRef = privateId(targetUid);
+  const rateRef = db.collection("rateLimits").doc(auth.uid);
+  const requestRef = db.collection("callRequests").doc();
+  const now = Date.now();
+  const outcome = await db.runTransaction(async (tx) => {
+    const [receiverSnap, blockSnap, callerBlockSnap, rateSnap] = await Promise.all([
+      tx.get(receiverRef),
+      tx.get(receiverRef.collection("blockedCallers").doc(auth.uid)),
+      tx.get(callerRef.collection("blockedCallers").doc(targetUid)),
+      tx.get(rateRef)
+    ]);
+    if (!receiverSnap.exists || blockSnap.exists || callerBlockSnap.exists) return { allowed: false };
+    const receiver = receiverSnap.data();
+    const mode = receiver.privacyMode || "Everyone";
+    let permitted = mode === "Everyone";
+    if (mode === "Friends") {
+      const [a, b] = await Promise.all([
+        tx.get(callerRef.collection("friends").doc(targetUid)),
+        tx.get(receiverRef.collection("friends").doc(auth.uid))
+      ]);
+      permitted = a.exists && b.exists;
+    } else if (mode === "Allowlist") {
+      const allow = await tx.get(receiverRef.collection("allowedCallers").doc(auth.uid));
+      permitted = allow.exists;
+    }
+    if (mode === "Nobody" || !permitted) return { allowed: false };
+
+    const rate = rateSnap.exists ? rateSnap.data() : {};
+    const windowStart = Number(rate.windowStart || 0);
+    const attempts = now - windowStart < RATE_WINDOW_MS ? Number(rate.attempts || 0) + 1 : 1;
+    const mutedUntil = Number(rate.mutedUntil || 0);
+    if (mutedUntil > now) return { allowed: false };
+    if (attempts > MAX_ATTEMPTS) {
+      tx.set(rateRef, {
+        windowStart: now,
+        attempts,
+        mutedUntil: now + TEMP_MUTE_MS,
+        updatedAt: FieldValue.serverTimestamp()
+      });
+      const alertRef = receiverRef.collection("abuseAlerts").doc();
+      tx.create(alertRef, {
+        callerUsername: caller.username,
+        reason: "rate_limit",
+        createdAt: FieldValue.serverTimestamp()
+      });
+      return { allowed: false, rateLimited: true };
+    }
+    tx.set(rateRef, { windowStart: now - (now - windowStart < RATE_WINDOW_MS ? 0 : 0), attempts, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    tx.create(requestRef, {
+      callerUid: auth.uid,
+      receiverUid: targetUid,
+      callerUsername: caller.username,
+      status: "ringing",
+      createdAt: FieldValue.serverTimestamp(),
+      expiresAt: Timestamp.fromMillis(now + 30_000)
+    });
+    return { allowed: true };
+  });
+
+  if (!outcome.allowed) return unavailable();
+  // The receiver app listens to its own pending callRequests and announces the caller.
+  // No microphone audio or media stream is routed by this request.
+  return { status: "ringing", requestId: requestRef.id };
+});
