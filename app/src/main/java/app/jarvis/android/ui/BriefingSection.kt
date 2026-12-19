@@ -2,6 +2,7 @@ package app.jarvis.android.ui
 
 import android.content.Intent
 import android.provider.Settings as AndroidSettings
+import android.content.pm.PackageManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,8 +34,10 @@ fun BriefingSection() {
     var priority by remember { mutableStateOf(settings.briefingPriority) }
     var messageOn by remember { mutableStateOf(settings.messageWatchOn) }
     var messageApps by remember { mutableStateOf(settings.messageWatchApps) }
+    var installedApps by remember { mutableStateOf(loadInstalledApps(context)) }
     LifecycleResumeEffect(Unit) {
         access = NotificationWatch.allowed(context)
+        installedApps = loadInstalledApps(context)
         onPauseOrDispose { }
     }
     Section("Notification briefing") {
@@ -73,23 +76,24 @@ fun BriefingSection() {
             messageOn = it
             settings.messageWatchOn = it
         }
-        // Apps that have notifications now, plus any already chosen. System parts ("Android System",
-        // "shell", "Permission controller") have no icon in the app drawer, so they're left out.
-        val pm = context.packageManager
-        val seen = (NotificationWatch.showing().map { it.packageName to it.app } + apps.map { it to it } + messageApps.map { it to it }).distinctBy { it.first }
-            .filter { it.first != context.packageName && (it.first in apps || pm.getLaunchIntentForPackage(it.first) != null) }
+        // Show installed launchable apps immediately; notifications are not required.
+        val appRows = (installedApps + NotificationWatch.showing().map { it.packageName to it.app } +
+            apps.map { it to it } + messageApps.map { it to it }).distinctBy { it.first }
+            .filter { it.first != context.packageName }
             .sortedBy { it.second.lowercase() }
-        if (seen.isEmpty()) InfoRow("Apps", "Apps appear here once they have a notification.")
-        seen.forEach { (pkg, name) ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+        Text("Apps — choose what JARVIS may read or ask about", style = MaterialTheme.typography.bodySmall, color = Muted)
+        appRows.forEach { (pkg, name) ->
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(if (name == pkg) pkg.substringAfterLast('.') else name, modifier = Modifier.weight(1f))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = pkg in apps, onCheckedChange = { c ->
-                        apps = if (c) apps + pkg else apps - pkg
+                    FilterChip(selected = pkg in apps, onClick = {
+                        apps = if (pkg in apps) apps - pkg else apps + pkg
                         settings.briefingApps = apps
-                    })
-                    Text(if (name == pkg) pkg.substringAfterLast('.') else name)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                    }, label = { Text("Read") })
                     FilterChip(selected = pkg in messageApps, onClick = {
                         messageApps = if (pkg in messageApps) messageApps - pkg else messageApps + pkg
                         settings.messageWatchApps = messageApps
@@ -97,9 +101,22 @@ fun BriefingSection() {
                     FilterChip(selected = pkg in priority, onClick = {
                         priority = if (pkg in priority) priority - pkg else priority + pkg
                         settings.briefingPriority = priority
-                    }, label = { Text("Read first") })
+                    }, label = { Text("First") })
                 }
             }
         }
     }
+}   }
+}
+
+
+private fun loadInstalledApps(context: android.content.Context): List<Pair<String, String>> {
+    val pm = context.packageManager
+    return pm.getInstalledApplications(PackageManager.GET_META_DATA)
+        .mapNotNull { app ->
+            if (pm.getLaunchIntentForPackage(app.packageName) == null) return@mapNotNull null
+            app.packageName to pm.getApplicationLabel(app).toString()
+        }
+        .distinctBy { it.first }
+        .sortedBy { it.second.lowercase() }
 }
