@@ -42,11 +42,33 @@ jobs:
       - name: Run unit tests
         run: ./gradlew :app:testGithubDebugUnitTest
 
-      - name: Create GitHub Release
+      - name: Prepare release signing key
+        if: github.ref == 'refs/heads/main' && secrets.JARVIS_KEYSTORE_BASE64 != '' && secrets.JARVIS_KEYSTORE_PASSWORD != ''
+        env:
+          JARVIS_KEYSTORE_BASE64: ${{ secrets.JARVIS_KEYSTORE_BASE64 }}
+        run: |
+          echo "$JARVIS_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/jarvis-release.jks"
+          echo "JARVIS_KEYSTORE=$RUNNER_TEMP/jarvis-release.jks" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
+        if: github.ref == 'refs/heads/main' && secrets.JARVIS_KEYSTORE_BASE64 != '' && secrets.JARVIS_KEYSTORE_PASSWORD != ''
+        env:
+          JARVIS_KEYSTORE_PASSWORD: ${{ secrets.JARVIS_KEYSTORE_PASSWORD }}
+        run: ./gradlew :app:assembleGithubRelease
+
+      - name: Find signed release APK
+        if: github.ref == 'refs/heads/main' && secrets.JARVIS_KEYSTORE_BASE64 != '' && secrets.JARVIS_KEYSTORE_PASSWORD != ''
+        id: find_release
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/github/release -name "*.apk" | head -n 1)
+          test -n "$APK_PATH"
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Publish signed GitHub Release
         uses: softprops/action-gh-release@v2
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && secrets.JARVIS_KEYSTORE_BASE64 != '' && secrets.JARVIS_KEYSTORE_PASSWORD != ''
         with:
-          tag_name: build-${{ github.run_number }}
-          name: "Build #${{ github.run_number }}"
+          tag_name: jarvis-v${{ github.run_number }}
+          name: "J.A.R.V.I.S. Android Release ${{ github.run_number }}"
           target_commitish: ${{ github.sha }}
-          files: ${{ steps.find_apk.outputs.apk_path }}
+          files: ${{ steps.find_release.outputs.apk_path }}
