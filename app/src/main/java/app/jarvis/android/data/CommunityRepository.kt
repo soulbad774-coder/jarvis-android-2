@@ -31,7 +31,7 @@ object CommunityRepository {
             return
         }
         val auth = FirebaseAuth.getInstance()
-        val ready: (String) -> Unit = { uid ->
+        val attachListeners: (String) -> Unit = { uid ->
             val db = FirebaseFirestore.getInstance()
             callsListener?.remove()
             abuseListener?.remove()
@@ -67,12 +67,23 @@ object CommunityRepository {
                 }
             onReady()
         }
+        val verifyBackend: (String) -> Unit = { uid ->
+            FirebaseFunctions.getInstance().getHttpsCallable("communityHealth").call()
+                .addOnSuccessListener { result ->
+                    val status = (result.data as? Map<*, *>)?.get("status") as? String
+                    if (status == "ready") attachListeners(uid)
+                    else onError("Community backend health check failed. Please retry.")
+                }
+                .addOnFailureListener { error ->
+                    onError("Community backend is not deployed or Firestore is not initialized. Firebase setup is incomplete. Details: ${error.localizedMessage ?: "backend unavailable"}")
+                }
+        }
         val current = auth.currentUser
-        if (current != null) ready(current.uid)
+        if (current != null) verifyBackend(current.uid)
         else auth.signInAnonymously()
             .addOnSuccessListener { result ->
                 val uid = result.user?.uid
-                if (uid == null) onError("Community sign-in failed.") else ready(uid)
+                if (uid == null) onError("Community sign-in failed.") else verifyBackend(uid)
             }
             .addOnFailureListener { onError("Community sign-in failed: ${it.localizedMessage ?: "try again"}") }
     }
