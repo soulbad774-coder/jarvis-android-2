@@ -5,6 +5,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.view.KeyEvent
 import app.jarvis.android.Diag
+import app.jarvis.android.data.Settings
 import app.jarvis.android.media.InbuiltMusicPlayer
 import org.json.JSONObject
 
@@ -20,7 +21,7 @@ object MediaTools {
 
         override fun declaration() = Schema.function(
             name,
-            "Streams a song online directly inside JARVIS without opening any external app or browser. Works even when the phone is locked.",
+            "Streams a song online directly inside JARVIS, queues matching tracks, advances automatically and repeats the playlist when loop is on. Works even when the phone is locked.",
             Schema.string("query", "Full or partial song title or lyric phrase; artist is optional.", required = true),
             Schema.string("app", "Unused; kept for compatibility."),
         )
@@ -31,7 +32,7 @@ object MediaTools {
             return result.fold(
                 onSuccess = { track ->
                     val by = if (track.artist.isNotEmpty()) " by ${track.artist}" else ""
-                    Results.done("Playing ${track.title}$by inside JARVIS.")
+                    Results.done("Playing ${track.title}$by inside JARVIS. ${InbuiltMusicPlayer.playlist.size} tracks are queued; automatic next-track playback is enabled.")
                 },
                 onFailure = { err ->
                     Diag.w("tool: inbuilt music failed (${err.message})")
@@ -73,6 +74,12 @@ object MediaTools {
 
         override suspend fun run(args: JSONObject, host: ToolHost): JSONObject {
             val action = args.text("action")
+            if (action == "loop_on" || action == "loop_off") {
+                val enabled = action == "loop_on"
+                Settings(host.context).musicLoop = enabled
+                InbuiltMusicPlayer.setLoop(enabled)
+                return Results.done(if (enabled) "Playlist repeat is on." else "Playlist repeat is off.")
+            }
             if (InbuiltMusicPlayer.currentTrack != null) {
                 when (action) {
                     "pause" -> if (InbuiltMusicPlayer.pause()) return Results.done("Paused.")
