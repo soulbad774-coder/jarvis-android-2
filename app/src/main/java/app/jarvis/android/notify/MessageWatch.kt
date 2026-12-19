@@ -29,7 +29,7 @@ object MessageWatch {
     @Volatile private var pendingRead: PendingRead? = null
     private val prompted = LinkedHashMap<String, Long>()
 
-    private data class PendingRead(val message: String, val atMillis: Long)
+    private data class PendingRead(val message: String, val app: String, val sender: String, val atMillis: Long)
 
     val watching: Boolean get() = System.currentTimeMillis() < untilMillis
 
@@ -83,8 +83,15 @@ object MessageWatch {
         val words = answer.lowercase().trim()
         val yes = Regex("""\b(haan|han|haa|yes|yeah|yep|padho|read it|go ahead)\b""").containsMatchIn(words)
         val no = Regex("""\b(no|nahi|nahin|mat|don't|dont|stop|cancel|nahi padho)\b""").containsMatchIn(words)
-        val response = if (yes && !no) pending.message else "Theek hai Boss, main nahi padhunga."
-        LocalTurn.get(context).answerIncomingMessage(response)
+        if (yes && !no) {
+            LocalTurn.get(context).answerIncomingMessage(
+                "The user agreed to read this incoming message and draft a suggested reply. " +
+                    "Sender: ${pending.sender}. App: ${pending.app}. Message: ${pending.message}. " +
+                    "Suggest a concise reply in the user's language. Never send it until you read back the exact reply and the user explicitly confirms."
+            )
+        } else {
+            LocalTurn.get(context).answerIncomingMessage("Theek hai Boss, main nahi padhunga.", sendToGemini = false)
+        }
         return true
     }
 
@@ -94,8 +101,13 @@ object MessageWatch {
             return
         }
         val sender = n.title.ifBlank { n.app }
-        val line = "Boss, ${n.app} se $sender ka message aaya hai, main padhu isko?"
-        pendingRead = PendingRead(n.text.take(MAX_READ_LENGTH).ifBlank { "Is message ka preview available nahi hai." }, System.currentTimeMillis())
+        val line = "Boss, ${n.app} par $sender ka message aaya hai. Main padh kar reply suggest karun?"
+        pendingRead = PendingRead(
+            n.text.take(MAX_READ_LENGTH).ifBlank { "Is message ka preview available nahi hai." },
+            n.app,
+            sender,
+            System.currentTimeMillis(),
+        )
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             pendingRead = null
             main.post { say(context.applicationContext, "${n.app} se $sender ka message aaya hai.") }
