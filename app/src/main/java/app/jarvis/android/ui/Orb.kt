@@ -79,6 +79,19 @@ fun Orb(phase: Phase, modifier: Modifier = Modifier, level: Float = 0f) {
             center = c,
         )
 
+        // Fine blue fibers around the silhouette reproduce the soft, furry orb reference.
+        for (i in 0 until 240) {
+            val angle = i * 2 * PI.toFloat() / 240f
+            val inner = base * (0.93f + 0.025f * sin(i * 1.7f))
+            val outer = base * (1.04f + 0.045f * sin(i * 2.31f + a))
+            drawLine(
+                color = Color(0xFF68CFFF).copy(alpha = 0.45f + 0.25f * sin(i * 0.73f).let { kotlin.math.abs(it) }),
+                start = Offset(c.x + inner * cos(angle), c.y + inner * sin(angle)),
+                end = Offset(c.x + outer * cos(angle), c.y + outer * sin(angle)),
+                strokeWidth = 0.8f + (i % 3) * 0.25f,
+            )
+        }
+
         // The shape: a circle bent by three slow waves.
         path.reset()
         for (i in 0..POINTS) {
@@ -115,6 +128,21 @@ fun Orb(phase: Phase, modifier: Modifier = Modifier, level: Float = 0f) {
                 center = c,
             )
         }
+
+        // Fixed white rounded arrow and eyes stay centered while the blue halo animates.
+        val arrow = Path().apply {
+            moveTo(c.x - base * 0.48f, c.y - base * 0.56f)
+            cubicTo(c.x - base * 0.61f, c.y - base * 0.73f, c.x - base * 0.46f, c.y - base * 0.79f, c.x - base * 0.28f, c.y - base * 0.69f)
+            lineTo(c.x + base * 0.50f, c.y - base * 0.22f)
+            cubicTo(c.x + base * 0.70f, c.y - base * 0.10f, c.x + base * 0.67f, c.y + base * 0.08f, c.x + base * 0.46f, c.y + base * 0.14f)
+            lineTo(c.x + base * 0.12f, c.y + base * 0.22f)
+            lineTo(c.x - base * 0.08f, c.y + base * 0.62f)
+            cubicTo(c.x - base * 0.19f, c.y + base * 0.83f, c.x - base * 0.39f, c.y + base * 0.76f, c.x - base * 0.43f, c.y + base * 0.55f)
+            close()
+        }
+        drawPath(arrow, Brush.linearGradient(listOf(Color.White, Color(0xFFE8F4FF)), Offset(c.x, c.y - base), Offset(c.x, c.y + base)))
+        drawCircle(Color(0xFF101827), radius = base * 0.085f, center = Offset(c.x - base * 0.17f, c.y - base * 0.14f))
+        drawCircle(Color(0xFF101827), radius = base * 0.09f, center = Offset(c.x + base * 0.08f, c.y - base * 0.12f))
 
         // Thinking: an arc chasing round the outside.
         if (phase == Phase.Connecting) {
