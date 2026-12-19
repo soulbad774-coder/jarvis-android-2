@@ -205,7 +205,7 @@ class ToolRunner(
     private fun blockCommunityUser(spoken: String) {
         val normalized = app.jarvis.android.local.HindiWords.latin(spoken).trim()
             .replace(Regex("^[,!?]+|[,!?]+$"), "")
-        val match = Regex("(?i)^(?:jarvis\\s+)?block\\s+(@?[a-z0-9_]{3,20}|[0-9]{4})$").find(normalized) ?: return
+        val match = Regex("(?i)^(?:jarvis[, ]+)?block\\s+(@?[a-z0-9_]{3,20}|[0-9]{4})$").find(normalized) ?: return
         val target = match.groupValues[1].removePrefix("@").lowercase()
         if (!target.matches(Regex("[0-9]{4}"))) {
             val community = CommunitySettings(context)
