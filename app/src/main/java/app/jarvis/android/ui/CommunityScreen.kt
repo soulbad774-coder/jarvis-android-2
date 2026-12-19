@@ -267,6 +267,12 @@ fun CommunityScreen() {
                     contact = ""
                 }
             }) { Text("Block user") }
+            TextButton(onClick = {
+                val value = contact.trim().removePrefix("@").lowercase()
+                if (value.isNotBlank() && backendReady) CommunityRepository.unblock(value, { message = "User unblocked." }, { message = it })
+                else message = "Connect to Community server to unblock this user."
+                contact = ""
+            }) { Text("Unblock entered user or ID") }
         }
         if (blocked.isNotEmpty()) {
             items(blocked.toList(), key = { it }) { name ->
