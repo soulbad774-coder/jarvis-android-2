@@ -117,6 +117,7 @@ object MessageWatch {
     }
 
     private fun speakPrompt(context: Context, line: String) {
+        app.jarvis.android.control.ActiveIndicator.setCaption(context, line)
         pendingPrompt = context to line
         val voice = tts
         if (voice != null) {
@@ -169,6 +170,7 @@ object MessageWatch {
     }
 
     private fun say(context: Context, line: String) {
+        app.jarvis.android.control.ActiveIndicator.setCaption(context, line)
         tts?.let {
             it.speak(line, TextToSpeech.QUEUE_ADD, VoiceVolume.ttsParams(), "watch")
             return
