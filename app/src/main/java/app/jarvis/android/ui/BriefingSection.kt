@@ -80,7 +80,7 @@ fun BriefingSection() {
             apps.map { it to it } + messageApps.map { it to it }).distinctBy { it.first }
             .filter { it.first != context.packageName }
             .sortedBy { it.second.lowercase() }
-        Text("Apps — choose what JARVIS may read or ask about", style = MaterialTheme.typography.bodySmall, color = Muted)
+        Text("Installed apps — choose Read, Ask, or First separately for each app", style = MaterialTheme.typography.bodySmall, color = Muted)
         appRows.forEach { (pkg, name) ->
             Row(
                 Modifier.fillMaxWidth(),
