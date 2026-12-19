@@ -374,6 +374,7 @@ class LocalTurn private constructor(private val context: Context) {
     fun stop(reason: String) { if (active) { Diag.i("local: stopped ($reason)"); finish() } }
 
     private fun finish() {
+        ActiveIndicator.setCaption(context, "")
         main.removeCallbacks(expire)
         listener.close()
         ControlService.instance?.overlay?.showListening(false)
