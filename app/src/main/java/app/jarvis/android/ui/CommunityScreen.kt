@@ -34,6 +34,7 @@ import app.jarvis.android.local.LocalTurn
 
 private val privacyModes = listOf("Everyone", "Friends / Mutuals", "Specific Contacts", "Nobody")
 private data class IncomingCommunityRequest(val id: String, val caller: String)
+private data class IncomingFriendRequest(val uid: String, val caller: String)
 
 @Composable
 fun CommunityScreen() {
@@ -49,6 +50,7 @@ fun CommunityScreen() {
     var message by remember { mutableStateOf("Connecting to Community…") }
     var abuseCaller by remember { mutableStateOf("") }
     val incoming = remember { mutableStateListOf<IncomingCommunityRequest>() }
+    val friendRequests = remember { mutableStateListOf<IncomingFriendRequest>() }
     val blocked = remember { mutableStateListOf<String>().also { it.addAll(store.blockedUsers) } }
 
     DisposableEffect(context) {
@@ -59,6 +61,7 @@ fun CommunityScreen() {
                 incoming.add(IncomingCommunityRequest(id, caller))
                 LocalTurn.get(context).speak("Hello Sir, $caller wants to communicate with you.")
             },
+            onFriendRequest = { uid, caller -> friendRequests.add(IncomingFriendRequest(uid, caller)) },
             onAbuse = { caller ->
                 abuseCaller = caller
                 LocalTurn.get(context).speak("Sir, $caller has tried to contact you repeatedly. Would you like me to block them?")
@@ -134,6 +137,19 @@ fun CommunityScreen() {
             }
         }
 
+        if (friendRequests.isNotEmpty()) {
+            items(friendRequests, key = { "friend:" + it.uid }) { request ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text("@${request.caller} wants to be mutual friends.")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { CommunityRepository.respondFriend(request.uid, true, { friendRequests.remove(request); message = "You are now mutual friends." }, { message = it }) }) { Text("Accept") }
+                            TextButton(onClick = { CommunityRepository.respondFriend(request.uid, false, { friendRequests.remove(request) }, { message = it }) }) { Text("Decline") }
+                        }
+                    }
+                }
+            }
+        }
         if (abuseCaller.isNotBlank()) {
             item {
                 Card(Modifier.fillMaxWidth()) {
@@ -199,9 +215,11 @@ fun CommunityScreen() {
             if (foundUsername.isNotBlank()) {
                 Text("@$foundUsername", style = MaterialTheme.typography.titleMedium)
                 Button(
-                    onClick = {
-                        CommunityRepository.requestCall(search.trim(), { message = it }, { message = it })
-                    },
+                    onClick = { CommunityRepository.requestFriend(foundUsername, { message = "Friend request sent." }, { message = it }) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Add mutual friend") }
+                Button(
+                    onClick = { CommunityRepository.requestCall(search.trim(), { message = it }, { message = it }) },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Request JARVIS voice call") }
             }
@@ -273,7 +291,8 @@ fun CommunityScreen() {
                     TextButton(onClick = {
                         blocked.remove(name)
                         store.blockedUsers = blocked.toSet()
-                    }) { Text("Remove") }
+                        if (backendReady) CommunityRepository.unblock(name.removePrefix("id:"), { message = "User unblocked." }, { message = it })
+                    }) { Text("Unblock") }
                 }
             }
         }
