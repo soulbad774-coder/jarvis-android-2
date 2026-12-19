@@ -143,7 +143,7 @@ fun CommunityScreen() {
                             store.blockedUsers = blocked.toSet()
                             CommunityBus.clearAbuse()
                         }) { Text("Block caller") }
-                        TextButton(onClick = { abuseCaller = "" }) { Text("Dismiss") }
+                        TextButton(onClick = { CommunityBus.clearAbuse() }) { Text("Dismiss") }
                     }
                 }
             }
@@ -163,7 +163,7 @@ fun CommunityScreen() {
                         }) { Text("Accept") }
                         TextButton(onClick = {
                             CommunityRepository.respond(request.id, false, {
-                                incoming.remove(request)
+                                CommunityBus.removeCall(request.id)
                                 message = "Request declined."
                             }, { message = it })
                         }) { Text("Decline") }
