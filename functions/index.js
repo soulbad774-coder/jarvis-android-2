@@ -258,6 +258,8 @@ exports.respondCommunityCall = onCall(async (request) => {
   const result = await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists || snap.data().receiverUid !== auth.uid || snap.data().status !== "ringing") return false;
+    const expiry = snap.data().expiresAt;
+    if (expiry && expiry.toMillis() <= Date.now()) return false;
     tx.update(ref, {
       status: decision === "accept" ? "accepted" : "declined",
       respondedAt: FieldValue.serverTimestamp()
